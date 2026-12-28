@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "689757128589",
+    "project_id": "aerobic-mode-7tpdm",
+    "storage_bucket": "aerobic-mode-7tpdm.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:689757128589:android:4ec6c6843ae6096be89fc4",
+        "android_client_info": {
+          "package_name": "com.mich94al.serial_tracker"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "689757128589-31jf0de9ihchcrge7gdl6ikjd6mvpjua.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAPO4hWiN4JsrMRNtZrrt-jyExdoNUDovM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "689757128589-31jf0de9ihchcrge7gdl6ikjd6mvpjua.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

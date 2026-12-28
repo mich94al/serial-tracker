@@ -1,11 +1,20 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'firebase_options.dart';
 import 'screens/my_list_screen.dart';
 import 'screens/search_screen.dart';
 import 'services/tmdb_service.dart';
 import 'services/watch_storage.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+  } catch (_) {
+    // Lokalny fallback (SharedPreferences), jeśli Firebase nie jest zainicjalizowany.
+  }
   runApp(const SerialTrackerApp());
 }
 
