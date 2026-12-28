@@ -1,0 +1,11 @@
+{
+  "apiKey": "AIzaSyC9qpgAlgd44T-Xf_Ov-kZ9A4Og7fsQAzg",
+  "appId": "1:689757128589:web:d26a408ba92516dee89fc4",
+  "authDomain": "aerobic-mode-7tpdm.firebaseapp.com",
+  "messagingSenderId": "689757128589",
+  "projectId": "aerobic-mode-7tpdm",
+  "projectNumber": "689757128589",
+  "storageBucket": "aerobic-mode-7tpdm.firebasestorage.app",
+  "version": "2",
+  "firestoreDatabaseId": "serial-tracker-db"
+}
