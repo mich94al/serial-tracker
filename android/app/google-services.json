@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "689757128589-o0m0ne80g57hd1hmo9ivlcepf38kkp23.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.mich94al.serial_tracker",
+            "certificate_hash": "d1dac7bd6a0692ef9ae86c7f1ea647232c60c2cd"
+          }
+        },
+        {
           "client_id": "689757128589-31jf0de9ihchcrge7gdl6ikjd6mvpjua.apps.googleusercontent.com",
           "client_type": 3
         }

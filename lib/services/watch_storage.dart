@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../firebase_options.dart';
 import '../models/series.dart';
+import 'tmdb_service.dart';
 
 /// Przechowuje postęp oglądania w Cloud Firestore (`users/{uid}/watched/{seriesId}`)
 /// dla zalogowanego użytkownika oraz lokalnie (SharedPreferences) jako fallback.
@@ -39,7 +40,7 @@ class WatchStorage extends ChangeNotifier {
       _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
         _firestoreSub?.cancel();
         if (user != null) {
-          _subscribeFirestore(user.uid);
+          _mergeLocalAndSubscribe(user.uid);
         }
         notifyListeners();
       });
@@ -48,27 +49,79 @@ class WatchStorage extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _subscribeFirestore(String uid) {
-    _firestoreSub = _db
-        .collection('users')
-        .doc(uid)
-        .collection('watched')
-        .snapshots()
-        .listen((snapshot) {
-      _items.clear();
-      for (final doc in snapshot.docs) {
+  /// Łączy lokalnie zapisane postępy z chmurą przy pierwszym logowaniu,
+  /// aby nie stracić odcinków oznaczonych przed zalogowaniem.
+  Future<void> _mergeLocalAndSubscribe(String uid) async {
+    final localBackup = Map<int, WatchedSeries>.from(_items);
+    final colRef = _db.collection('users').doc(uid).collection('watched');
+
+    try {
+      final snap = await colRef.get();
+      final remoteMap = <int, WatchedSeries>{};
+      for (final doc in snap.docs) {
         final data = doc.data();
         final item = WatchedSeries.fromJson({
           ...data,
           'seriesId': data['seriesId'] ?? int.tryParse(doc.id) ?? 0,
         });
         if (item.seriesId > 0) {
-          _items[item.seriesId] = item;
+          remoteMap[item.seriesId] = item;
         }
       }
-      _saveLocal();
-      notifyListeners();
-    });
+
+      for (final entry in localBackup.entries) {
+        final remote = remoteMap[entry.key];
+        if (remote == null) {
+          await colRef.doc('${entry.key}').set(entry.value.toJson());
+        } else {
+          final mergedKeys = {...remote.watchedKeys, ...entry.value.watchedKeys};
+          final mergedCounts = remote.seasonEpisodeCounts.isNotEmpty
+              ? remote.seasonEpisodeCounts
+              : entry.value.seasonEpisodeCounts;
+          if (mergedKeys.length > remote.watchedKeys.length ||
+              (remote.seasonEpisodeCounts.isEmpty && mergedCounts.isNotEmpty)) {
+            final merged = remote.copyWith(
+              watchedKeys: mergedKeys,
+              seasonEpisodeCounts: mergedCounts,
+            );
+            await colRef.doc('${entry.key}').set(merged.toJson());
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Błąd wstępnej synchronizacji Firestore: $e');
+    }
+
+    _subscribeFirestore(uid);
+  }
+
+  void _subscribeFirestore(String uid) {
+    _firestoreSub?.cancel();
+    _firestoreSub = _db
+        .collection('users')
+        .doc(uid)
+        .collection('watched')
+        .snapshots()
+        .listen(
+      (snapshot) {
+        _items.clear();
+        for (final doc in snapshot.docs) {
+          final data = doc.data();
+          final item = WatchedSeries.fromJson({
+            ...data,
+            'seriesId': data['seriesId'] ?? int.tryParse(doc.id) ?? 0,
+          });
+          if (item.seriesId > 0) {
+            _items[item.seriesId] = item;
+          }
+        }
+        _saveLocal();
+        notifyListeners();
+      },
+      onError: (Object error) {
+        debugPrint('Błąd nasłuchu Firestore: $error');
+      },
+    );
   }
 
   Future<void> _loadLocal() async {
@@ -92,11 +145,10 @@ class WatchStorage extends ChangeNotifier {
 
   Future<void> _syncSeries(int seriesId) async {
     await _saveLocal();
+    notifyListeners();
+
     final user = currentUser;
-    if (user == null) {
-      notifyListeners();
-      return;
-    }
+    if (user == null) return;
 
     final ref = _db
         .collection('users')
@@ -104,13 +156,16 @@ class WatchStorage extends ChangeNotifier {
         .collection('watched')
         .doc('$seriesId');
 
-    final item = _items[seriesId];
-    if (item == null) {
-      await ref.delete();
-    } else {
-      await ref.set(item.toJson());
+    try {
+      final item = _items[seriesId];
+      if (item == null) {
+        await ref.delete();
+      } else {
+        await ref.set(item.toJson());
+      }
+    } catch (e) {
+      debugPrint('Błąd zapisu do Firestore: $e');
     }
-    notifyListeners();
   }
 
   Future<void> toggleEpisode(TvSeries series, Episode episode) async {
@@ -125,6 +180,9 @@ class WatchStorage extends ChangeNotifier {
     if (keys.isEmpty) {
       _items.remove(series.id);
     } else {
+      final counts = series.seasonEpisodeCounts.isNotEmpty
+          ? series.seasonEpisodeCounts
+          : (existing?.seasonEpisodeCounts ?? const {});
       _items[series.id] = WatchedSeries(
         seriesId: series.id,
         title: series.title,
@@ -133,6 +191,7 @@ class WatchStorage extends ChangeNotifier {
             ? series.totalEpisodes
             : (existing?.totalEpisodes ?? keys.length),
         watchedKeys: keys,
+        seasonEpisodeCounts: counts,
       );
     }
     await _syncSeries(series.id);
@@ -156,6 +215,9 @@ class WatchStorage extends ChangeNotifier {
     if (keys.isEmpty) {
       _items.remove(series.id);
     } else {
+      final counts = series.seasonEpisodeCounts.isNotEmpty
+          ? series.seasonEpisodeCounts
+          : (existing?.seasonEpisodeCounts ?? const {});
       _items[series.id] = WatchedSeries(
         seriesId: series.id,
         title: series.title,
@@ -164,9 +226,46 @@ class WatchStorage extends ChangeNotifier {
             ? series.totalEpisodes
             : (existing?.totalEpisodes ?? keys.length),
         watchedKeys: keys,
+        seasonEpisodeCounts: counts,
       );
     }
     await _syncSeries(series.id);
+  }
+
+  /// Szybko oznacza kolejny nieobejrzany odcinek dla serialu z „Mojej listy”.
+  /// Zwraca kod oznaczonego odcinka (np. `S01E04`) lub `null`, jeśli wszystkie są obejrzane.
+  Future<String?> markNextEpisodeWatched(
+    int seriesId,
+    TmdbService tmdb,
+  ) async {
+    var item = _items[seriesId];
+    if (item == null) return null;
+
+    if (item.seasonEpisodeCounts.isEmpty) {
+      final details = await tmdb.getSeriesDetails(seriesId);
+      final counts = details.seasonEpisodeCounts;
+      item = item.copyWith(
+        title: details.title,
+        posterPath: details.posterPath ?? item.posterPath,
+        totalEpisodes: details.totalEpisodes > 0
+            ? details.totalEpisodes
+            : item.totalEpisodes,
+        seasonEpisodeCounts: counts,
+      );
+      _items[seriesId] = item;
+    }
+
+    final next = item.nextUnwatched;
+    if (next == null) {
+      await _syncSeries(seriesId);
+      return null;
+    }
+
+    final updatedKeys = Set<String>.from(item.watchedKeys)
+      ..add('${next.season}_${next.episode}');
+    _items[seriesId] = item.copyWith(watchedKeys: updatedKeys);
+    await _syncSeries(seriesId);
+    return Episode.formatCode(next.season, next.episode);
   }
 
   @override

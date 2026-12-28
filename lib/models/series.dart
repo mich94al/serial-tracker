@@ -24,6 +24,12 @@ class TvSeries {
           ? 'https://image.tmdb.org/t/p/w500$posterPath'
           : null;
 
+  Map<int, int> get seasonEpisodeCounts => {
+        for (final s in seasons)
+          if (s.seasonNumber > 0 && s.episodeCount > 0)
+            s.seasonNumber: s.episodeCount,
+      };
+
   factory TvSeries.fromTmdbJson(Map<String, dynamic> json) {
     final seasonsJson = (json['seasons'] as List<dynamic>?) ?? const [];
     final parsedSeasons = seasonsJson
@@ -82,6 +88,9 @@ class Episode {
 
   String get key => '${seasonNumber}_$episodeNumber';
 
+  static String formatCode(int season, int episode) =>
+      'S${season.toString().padLeft(2, '0')}E${episode.toString().padLeft(2, '0')}';
+
   factory Episode.fromTmdbJson(Map<String, dynamic> json) {
     return Episode(
       seasonNumber: (json['season_number'] as int?) ?? 1,
@@ -99,6 +108,7 @@ class WatchedSeries {
   final String? posterPath;
   final int totalEpisodes;
   final Set<String> watchedKeys;
+  final Map<int, int> seasonEpisodeCounts;
 
   const WatchedSeries({
     required this.seriesId,
@@ -106,6 +116,7 @@ class WatchedSeries {
     this.posterPath,
     required this.totalEpisodes,
     required this.watchedKeys,
+    this.seasonEpisodeCounts = const {},
   });
 
   String? get posterUrl =>
@@ -119,11 +130,35 @@ class WatchedSeries {
     return ratio > 1 ? 1 : ratio;
   }
 
+  bool get isCompleted =>
+      totalEpisodes > 0 && watchedKeys.length >= totalEpisodes;
+
+  ({int season, int episode})? get nextUnwatched {
+    if (seasonEpisodeCounts.isEmpty) return null;
+    final seasons = seasonEpisodeCounts.keys.toList()..sort();
+    for (final s in seasons) {
+      final count = seasonEpisodeCounts[s] ?? 0;
+      for (var ep = 1; ep <= count; ep++) {
+        if (!watchedKeys.contains('${s}_$ep')) {
+          return (season: s, episode: ep);
+        }
+      }
+    }
+    return null;
+  }
+
+  String? get nextUnwatchedLabel {
+    final next = nextUnwatched;
+    if (next == null) return null;
+    return Episode.formatCode(next.season, next.episode);
+  }
+
   WatchedSeries copyWith({
     String? title,
     String? posterPath,
     int? totalEpisodes,
     Set<String>? watchedKeys,
+    Map<int, int>? seasonEpisodeCounts,
   }) {
     return WatchedSeries(
       seriesId: seriesId,
@@ -131,6 +166,7 @@ class WatchedSeries {
       posterPath: posterPath ?? this.posterPath,
       totalEpisodes: totalEpisodes ?? this.totalEpisodes,
       watchedKeys: watchedKeys ?? this.watchedKeys,
+      seasonEpisodeCounts: seasonEpisodeCounts ?? this.seasonEpisodeCounts,
     );
   }
 
@@ -140,18 +176,34 @@ class WatchedSeries {
         'posterPath': posterPath,
         'totalEpisodes': totalEpisodes,
         'watchedKeys': watchedKeys.toList(),
+        'seasonEpisodeCounts': {
+          for (final entry in seasonEpisodeCounts.entries)
+            '${entry.key}': entry.value,
+        },
       };
 
   factory WatchedSeries.fromJson(Map<String, dynamic> json) {
     final keys = (json['watchedKeys'] as List<dynamic>? ?? const [])
         .map((e) => e.toString())
         .toSet();
+    final rawCounts =
+        (json['seasonEpisodeCounts'] as Map<String, dynamic>?) ?? const {};
+    final parsedCounts = <int, int>{};
+    for (final entry in rawCounts.entries) {
+      final seasonNum = int.tryParse(entry.key);
+      final epCount = (entry.value as num?)?.toInt();
+      if (seasonNum != null && epCount != null && epCount > 0) {
+        parsedCounts[seasonNum] = epCount;
+      }
+    }
+
     return WatchedSeries(
       seriesId: json['seriesId'] as int,
       title: (json['title'] ?? 'Bez tytułu') as String,
       posterPath: json['posterPath'] as String?,
       totalEpisodes: (json['totalEpisodes'] as int?) ?? 0,
       watchedKeys: keys,
+      seasonEpisodeCounts: parsedCounts,
     );
   }
 }

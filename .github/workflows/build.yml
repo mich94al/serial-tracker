@@ -3,8 +3,12 @@ name: Build Android
 on:
   push:
     branches: [ main ]
+    paths-ignore:
+      - '**.md'
   pull_request:
     branches: [ main ]
+    paths-ignore:
+      - '**.md'
   workflow_dispatch:
 
 jobs:
@@ -29,11 +33,31 @@ jobs:
 
       - name: Analyze & test
         run: |
-          flutter analyze --no-fatal-infos
+          flutter analyze
           flutter test
 
-      - name: Build Android APK (Debug)
-        run: flutter build apk --debug --dart-define=TMDB_API_KEY=${{ secrets.TMDB_API_KEY }}
+      - name: Configure Android signing
+        if: env.HAS_KEYSTORE == 'true'
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.jks
+          cat <<EOF > android/key.properties
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=release.jks
+          EOF
+
+      - name: Build Android APK (Release arm64)
+        run: |
+          flutter build apk --release --target-platform android-arm64 --dart-define=TMDB_API_KEY=${{ secrets.TMDB_API_KEY }}
+          cp build/app/outputs/flutter-apk/app-release.apk serial-tracker.apk
+          ls -lh serial-tracker.apk
 
       - name: Publish APK to GitHub Releases (latest)
         if: github.event_name != 'pull_request'
@@ -41,7 +65,7 @@ jobs:
         with:
           tag_name: latest
           name: Latest Android Build
-          body: Bezpośredni plik `app-debug.apk` do pobrania i instalacji na Androidzie (bez rozpakowywania `.zip`).
-          files: build/app/outputs/flutter-apk/app-debug.apk
+          body: Podpisany plik release `serial-tracker.apk` (arm64, ~20–30 MB) gotowy do aktualizacji bez odinstalowywania poprzedniej wersji.
+          files: serial-tracker.apk
           overwrite_files: true
           make_latest: "true"
