@@ -13,6 +13,14 @@ enum SeriesStatus {
         SeriesStatus.dropped => 'Porzucone',
       };
 
+  String get sectionTitlePl => switch (this) {
+        SeriesStatus.watching => 'Aktualnie oglądane',
+        SeriesStatus.waitingForNewSeason => 'Czekam na nowy sezon',
+        SeriesStatus.planToWatch => 'Do obejrzenia',
+        SeriesStatus.completed => 'Ukończone',
+        SeriesStatus.dropped => 'Porzucone',
+      };
+
   String get storageKey => switch (this) {
         SeriesStatus.watching => 'watching',
         SeriesStatus.planToWatch => 'plan_to_watch',
@@ -28,6 +36,72 @@ enum SeriesStatus {
     }
     return null;
   }
+}
+
+/// Formatuje czas oglądania w minutach na czytelny tekst po polsku.
+/// Gdy [includeDays] jest `true` i czas >= 24 godz., wyświetla dni i godziny (np. „5 dni 11 godz.”).
+String formatWatchDuration(int totalMinutes, {bool includeDays = false}) {
+  if (totalMinutes <= 0) return '0 min';
+
+  if (includeDays && totalMinutes >= 24 * 60) {
+    final days = totalMinutes ~/ (24 * 60);
+    final remHours = (totalMinutes % (24 * 60)) ~/ 60;
+    final dayWord = days == 1 ? 'dzień' : 'dni';
+    if (remHours == 0) {
+      return '$days $dayWord';
+    }
+    return '$days $dayWord $remHours godz.';
+  }
+
+  final hours = totalMinutes ~/ 60;
+  final minutes = totalMinutes % 60;
+  if (hours == 0) {
+    return '$minutes min';
+  }
+  if (minutes == 0) {
+    return '$hours godz.';
+  }
+  return '$hours godz. $minutes min';
+}
+
+const List<String> _polishShortMonths = [
+  'sty',
+  'lut',
+  'mar',
+  'kwi',
+  'maj',
+  'cze',
+  'lip',
+  'sie',
+  'wrz',
+  'paź',
+  'lis',
+  'gru',
+];
+
+/// Formatuje datę premiery kolejnego odcinka na etykietę karty (np. „15 sty (za 3 dni)”, „Dzisiaj”, „Jutro”).
+String? formatNextEpisodeAirLabel(NextEpisodeInfo info, {DateTime? now}) {
+  final airDate = info.parsedAirDate;
+  if (airDate == null) return null;
+
+  final reference = now ?? DateTime.now();
+  final today = DateTime(reference.year, reference.month, reference.day);
+  final target = DateTime(airDate.year, airDate.month, airDate.day);
+  final diffDays = target.difference(today).inDays;
+
+  if (diffDays == 0) return 'Dzisiaj';
+  if (diffDays == 1) return 'Jutro';
+
+  final monthName = _polishShortMonths[target.month - 1];
+  final datePart = target.year == today.year
+      ? '${target.day} $monthName'
+      : '${target.day} $monthName ${target.year}';
+
+  if (diffDays > 1) {
+    final dayWord = diffDays == 1 ? 'dzień' : 'dni';
+    return '$datePart (za $diffDays $dayWord)';
+  }
+  return datePart;
 }
 
 class WatchProviderInfo {
@@ -263,6 +337,141 @@ class SeriesVideo {
   }
 }
 
+class SeriesReview {
+  final String id;
+  final String author;
+  final String content;
+  final String? createdAt;
+  final double? rating;
+  final String? language;
+
+  const SeriesReview({
+    required this.id,
+    required this.author,
+    required this.content,
+    this.createdAt,
+    this.rating,
+    this.language,
+  });
+
+  DateTime? get parsedCreatedAt =>
+      createdAt != null && createdAt!.trim().isNotEmpty
+          ? DateTime.tryParse(createdAt!.trim())
+          : null;
+
+  String? get formattedDate {
+    final dt = parsedCreatedAt;
+    if (dt == null) return null;
+    final month = _polishShortMonths[dt.month - 1];
+    return '${dt.day} $month ${dt.year}';
+  }
+
+  factory SeriesReview.fromTmdbJson(
+    Map<String, dynamic> json, {
+    String? language,
+  }) {
+    final details = json['author_details'];
+    double? rating;
+    if (details is Map) {
+      final rawRating = details['rating'];
+      if (rawRating is num) {
+        rating = rawRating.toDouble();
+      }
+    }
+    final rawAuthor = (json['author'] ?? '').toString().trim();
+    return SeriesReview(
+      id: (json['id'] ?? '').toString(),
+      author: rawAuthor.isNotEmpty ? rawAuthor : 'Anonimowy widz',
+      content: (json['content'] ?? '').toString().trim(),
+      createdAt: json['created_at'] as String?,
+      rating: rating,
+      language: language,
+    );
+  }
+}
+
+class EpisodeComment {
+  final String id;
+  final String episodeKey;
+  final int seriesId;
+  final int seasonNumber;
+  final int episodeNumber;
+  final String authorUid;
+  final String authorName;
+  final String? authorPhotoUrl;
+  final String text;
+  final bool isSpoiler;
+  final DateTime createdAt;
+
+  const EpisodeComment({
+    required this.id,
+    required this.episodeKey,
+    required this.seriesId,
+    required this.seasonNumber,
+    required this.episodeNumber,
+    required this.authorUid,
+    required this.authorName,
+    this.authorPhotoUrl,
+    required this.text,
+    this.isSpoiler = false,
+    required this.createdAt,
+  });
+
+  static String buildEpisodeKey(
+    int seriesId,
+    int seasonNumber,
+    int episodeNumber,
+  ) =>
+      '${seriesId}_${seasonNumber}_$episodeNumber';
+
+  String get formattedDate {
+    final local = createdAt.toLocal();
+    final month = _polishShortMonths[local.month - 1];
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '${local.day} $month ${local.year}, $hh:$mm';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'episodeKey': episodeKey,
+        'seriesId': seriesId,
+        'seasonNumber': seasonNumber,
+        'episodeNumber': episodeNumber,
+        'authorUid': authorUid,
+        'authorName': authorName,
+        'authorPhotoUrl': authorPhotoUrl,
+        'text': text,
+        'isSpoiler': isSpoiler,
+        'createdAt': createdAt.toUtc().toIso8601String(),
+      };
+
+  factory EpisodeComment.fromJson(String id, Map<String, dynamic> json) {
+    final rawDate = json['createdAt'];
+    DateTime parsedDate;
+    if (rawDate is String) {
+      parsedDate = DateTime.tryParse(rawDate) ?? DateTime.now().toUtc();
+    } else if (rawDate is DateTime) {
+      parsedDate = rawDate;
+    } else {
+      parsedDate = DateTime.now().toUtc();
+    }
+
+    return EpisodeComment(
+      id: id,
+      episodeKey: (json['episodeKey'] ?? '') as String,
+      seriesId: (json['seriesId'] as num?)?.toInt() ?? 0,
+      seasonNumber: (json['seasonNumber'] as num?)?.toInt() ?? 1,
+      episodeNumber: (json['episodeNumber'] as num?)?.toInt() ?? 1,
+      authorUid: (json['authorUid'] ?? '') as String,
+      authorName: (json['authorName'] ?? 'Użytkownik') as String,
+      authorPhotoUrl: json['authorPhotoUrl'] as String?,
+      text: (json['text'] ?? '') as String,
+      isSpoiler: (json['isSpoiler'] as bool?) ?? false,
+      createdAt: parsedDate,
+    );
+  }
+}
+
 class TvGenre {
   final int id;
   final String name;
@@ -293,6 +502,7 @@ class TvSeries {
   final NextEpisodeInfo? nextEpisodeToAir;
   final List<int> genreIds;
   final List<TvGenre> genres;
+  final List<int> episodeRunTime;
 
   const TvSeries({
     required this.id,
@@ -307,12 +517,20 @@ class TvSeries {
     this.nextEpisodeToAir,
     this.genreIds = const [],
     this.genres = const [],
+    this.episodeRunTime = const [],
   });
 
   String? get posterUrl =>
       posterPath != null && posterPath!.isNotEmpty
           ? 'https://image.tmdb.org/t/p/w500$posterPath'
           : null;
+
+  int? get averageEpisodeRuntime {
+    final valid = episodeRunTime.where((m) => m > 0).toList();
+    if (valid.isEmpty) return null;
+    final sum = valid.fold<int>(0, (acc, v) => acc + v);
+    return (sum / valid.length).round();
+  }
 
   Map<int, int> get seasonEpisodeCounts => {
         for (final s in seasons)
@@ -346,6 +564,15 @@ class TvSeries {
         ? rawGenreIds.whereType<num>().map((e) => e.toInt()).toList()
         : parsedGenres.map((g) => g.id).toList();
 
+    final rawRunTimes = json['episode_run_time'];
+    final parsedRunTimes = rawRunTimes is List
+        ? rawRunTimes
+            .whereType<num>()
+            .map((e) => e.toInt())
+            .where((m) => m > 0)
+            .toList()
+        : const <int>[];
+
     return TvSeries(
       id: (json['id'] as num).toInt(),
       title: (json['name'] ?? json['original_name'] ?? 'Bez tytułu') as String,
@@ -359,6 +586,7 @@ class TvSeries {
       nextEpisodeToAir: nextEpisode,
       genreIds: parsedGenreIds,
       genres: parsedGenres,
+      episodeRunTime: parsedRunTimes,
     );
   }
 }
@@ -390,6 +618,7 @@ class Episode {
   final String name;
   final String overview;
   final String? airDate;
+  final int? runtime;
 
   const Episode({
     required this.seasonNumber,
@@ -397,6 +626,7 @@ class Episode {
     required this.name,
     this.overview = '',
     this.airDate,
+    this.runtime,
   });
 
   String get key => '${seasonNumber}_$episodeNumber';
@@ -405,17 +635,21 @@ class Episode {
       'S${season.toString().padLeft(2, '0')}E${episode.toString().padLeft(2, '0')}';
 
   factory Episode.fromTmdbJson(Map<String, dynamic> json) {
+    final rawRuntime = (json['runtime'] as num?)?.toInt();
     return Episode(
       seasonNumber: (json['season_number'] as int?) ?? 1,
       episodeNumber: (json['episode_number'] as int?) ?? 1,
       name: (json['name'] ?? 'Odcinek') as String,
       overview: (json['overview'] ?? '') as String,
       airDate: json['air_date'] as String?,
+      runtime: rawRuntime != null && rawRuntime > 0 ? rawRuntime : null,
     );
   }
 }
 
 class WatchedSeries {
+  static const int defaultFallbackRuntimeMinutes = 45;
+
   final int seriesId;
   final String title;
   final String? posterPath;
@@ -428,6 +662,10 @@ class WatchedSeries {
   final WatchProvidersPl? watchProvidersPl;
   final bool notificationsEnabled;
   final String? providersUpdatedAt;
+  final int? userRating;
+  final Map<String, int> episodeRatings;
+  final int? averageEpisodeRuntime;
+  final Map<String, int> episodeRuntimes;
 
   const WatchedSeries({
     required this.seriesId,
@@ -442,6 +680,10 @@ class WatchedSeries {
     this.watchProvidersPl,
     this.notificationsEnabled = true,
     this.providersUpdatedAt,
+    this.userRating,
+    this.episodeRatings = const {},
+    this.averageEpisodeRuntime,
+    this.episodeRuntimes = const {},
   });
 
   String? get posterUrl =>
@@ -457,6 +699,25 @@ class WatchedSeries {
 
   bool get isCompleted =>
       totalEpisodes > 0 && watchedKeys.length >= totalEpisodes;
+
+  /// Zwraca czas trwania danego odcinka w minutach z fallbackiem na średnią serialu lub 45 min.
+  int runtimeForEpisode(String episodeKey) {
+    final specific = episodeRuntimes[episodeKey];
+    if (specific != null && specific > 0) return specific;
+    if (averageEpisodeRuntime != null && averageEpisodeRuntime! > 0) {
+      return averageEpisodeRuntime!;
+    }
+    return defaultFallbackRuntimeMinutes;
+  }
+
+  /// Łączny czas oglądania obejrzanych odcinków tego serialu w minutach.
+  int get totalWatchedMinutes {
+    var total = 0;
+    for (final key in watchedKeys) {
+      total += runtimeForEpisode(key);
+    }
+    return total;
+  }
 
   SeriesStatus get effectiveStatus {
     if (manualStatus != null) return manualStatus!;
@@ -506,6 +767,11 @@ class WatchedSeries {
     WatchProvidersPl? watchProvidersPl,
     bool? notificationsEnabled,
     String? providersUpdatedAt,
+    int? userRating,
+    bool clearUserRating = false,
+    Map<String, int>? episodeRatings,
+    int? averageEpisodeRuntime,
+    Map<String, int>? episodeRuntimes,
   }) {
     return WatchedSeries(
       seriesId: seriesId,
@@ -523,6 +789,11 @@ class WatchedSeries {
       watchProvidersPl: watchProvidersPl ?? this.watchProvidersPl,
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
       providersUpdatedAt: providersUpdatedAt ?? this.providersUpdatedAt,
+      userRating: clearUserRating ? null : (userRating ?? this.userRating),
+      episodeRatings: episodeRatings ?? this.episodeRatings,
+      averageEpisodeRuntime:
+          averageEpisodeRuntime ?? this.averageEpisodeRuntime,
+      episodeRuntimes: episodeRuntimes ?? this.episodeRuntimes,
     );
   }
 
@@ -542,7 +813,30 @@ class WatchedSeries {
         'watchProvidersPl': watchProvidersPl?.toJson(),
         'notificationsEnabled': notificationsEnabled,
         'providersUpdatedAt': providersUpdatedAt,
+        'userRating': userRating,
+        'episodeRatings': episodeRatings,
+        'averageEpisodeRuntime': averageEpisodeRuntime,
+        'episodeRuntimes': episodeRuntimes,
       };
+
+  static Map<String, int> _parseIntMap(
+    dynamic raw, {
+    int? minValue,
+    int? maxValue,
+  }) {
+    final result = <String, int>{};
+    if (raw is Map) {
+      for (final entry in raw.entries) {
+        final key = entry.key.toString();
+        final value = (entry.value as num?)?.toInt();
+        if (value == null) continue;
+        if (minValue != null && value < minValue) continue;
+        if (maxValue != null && value > maxValue) continue;
+        result[key] = value;
+      }
+    }
+    return result;
+  }
 
   factory WatchedSeries.fromJson(Map<String, dynamic> json) {
     final keys = (json['watchedKeys'] as List<dynamic>? ?? const [])
@@ -570,6 +864,16 @@ class WatchedSeries {
         ? WatchProvidersPl.fromJson(Map<String, dynamic>.from(rawProviders))
         : null;
 
+    final rawUserRating = (json['userRating'] as num?)?.toInt();
+    final parsedUserRating =
+        rawUserRating != null && rawUserRating >= 1 && rawUserRating <= 10
+            ? rawUserRating
+            : null;
+
+    final rawAvgRuntime = (json['averageEpisodeRuntime'] as num?)?.toInt();
+    final parsedAvgRuntime =
+        rawAvgRuntime != null && rawAvgRuntime > 0 ? rawAvgRuntime : null;
+
     return WatchedSeries(
       seriesId: (json['seriesId'] as num).toInt(),
       title: (json['title'] ?? 'Bez tytułu') as String,
@@ -583,6 +887,17 @@ class WatchedSeries {
       watchProvidersPl: parsedProviders,
       notificationsEnabled: (json['notificationsEnabled'] as bool?) ?? true,
       providersUpdatedAt: json['providersUpdatedAt'] as String?,
+      userRating: parsedUserRating,
+      episodeRatings: _parseIntMap(
+        json['episodeRatings'],
+        minValue: 1,
+        maxValue: 10,
+      ),
+      averageEpisodeRuntime: parsedAvgRuntime,
+      episodeRuntimes: _parseIntMap(
+        json['episodeRuntimes'],
+        minValue: 1,
+      ),
     );
   }
 }

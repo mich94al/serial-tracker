@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/series.dart';
+import '../services/episode_comments_service.dart';
 import '../services/tmdb_service.dart';
 import '../services/watch_storage.dart';
 
@@ -9,6 +10,7 @@ class SeriesDetailScreen extends StatefulWidget {
   final String initialTitle;
   final TmdbService tmdb;
   final WatchStorage storage;
+  final EpisodeCommentsService? commentsService;
 
   const SeriesDetailScreen({
     super.key,
@@ -16,6 +18,7 @@ class SeriesDetailScreen extends StatefulWidget {
     required this.initialTitle,
     required this.tmdb,
     required this.storage,
+    this.commentsService,
   });
 
   @override
@@ -30,6 +33,13 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
   List<CastMember> _cast = const [];
   List<SeriesVideo> _videos = const [];
   List<TvSeries> _recommendations = const [];
+  List<SeriesReview> _reviews = const [];
+  final Set<String> _expandedReviewIds = {};
+
+  EpisodeCommentsService? _ownedCommentsService;
+  EpisodeCommentsService get _commentsService =>
+      widget.commentsService ??
+      (_ownedCommentsService ??= EpisodeCommentsService());
 
   bool _loading = true;
   bool _refreshing = false;
@@ -42,6 +52,12 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
   void initState() {
     super.initState();
     _loadSeries();
+  }
+
+  @override
+  void dispose() {
+    _ownedCommentsService?.dispose();
+    super.dispose();
   }
 
   Future<T> _tryLoad<T>(Future<T> Function() loader, T fallback) async {
@@ -80,6 +96,10 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
       () => widget.tmdb.getSeriesRecommendations(widget.seriesId),
       const [],
     );
+    final reviewsFuture = _tryLoad<List<SeriesReview>>(
+      () => widget.tmdb.getSeriesReviews(widget.seriesId),
+      const [],
+    );
 
     try {
       final details = await detailsFuture;
@@ -87,6 +107,7 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
       final credits = await creditsFuture;
       final videos = await videosFuture;
       final recommendations = await recommendationsFuture;
+      final reviews = await reviewsFuture;
 
       if (widget.storage.getSeries(widget.seriesId) != null) {
         await widget.storage.updateSeriesMetadata(
@@ -114,6 +135,7 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
         _cast = credits;
         _videos = videos;
         _recommendations = recommendations;
+        _reviews = reviews;
         _selectedSeason = nextSeason;
         _loading = false;
         _refreshing = false;
@@ -149,6 +171,9 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
         widget.seriesId,
         seasonNumber,
       );
+      if (widget.storage.getSeries(widget.seriesId) != null) {
+        await widget.storage.cacheEpisodeRuntimes(widget.seriesId, eps);
+      }
       if (!mounted) return;
       setState(() {
         _episodes = eps;
@@ -246,7 +271,7 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
                       : ListView(
                           padding: const EdgeInsets.all(16),
                           children: [
-                            _buildHeader(context, series, watchedKeys.length),
+                            _buildHeader(context, series, watched),
                             const SizedBox(height: 16),
                             _buildActionsSection(context, series, watched),
                             if (series.nextEpisodeToAir != null) ...[
@@ -270,9 +295,14 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
                             _buildEpisodesSection(
                               context,
                               series,
+                              watched,
                               watchedKeys,
                               allSeasonWatched,
                             ),
+                            if (_reviews.isNotEmpty) ...[
+                              const SizedBox(height: 24),
+                              _buildReviewsSection(context),
+                            ],
                             if (_recommendations.isNotEmpty) ...[
                               const SizedBox(height: 24),
                               _buildRecommendationsSection(context),
@@ -288,12 +318,15 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
   Widget _buildHeader(
     BuildContext context,
     TvSeries series,
-    int watchedCount,
+    WatchedSeries? watched,
   ) {
     final theme = Theme.of(context);
+    final watchedCount = watched?.watchedKeys.length ?? 0;
     final total = series.totalEpisodes > 0
         ? series.totalEpisodes
         : _episodes.length;
+    final userRating = watched?.userRating;
+    final watchedMinutes = watched?.totalWatchedMinutes ?? 0;
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -339,6 +372,23 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
                         ),
                       ],
                     ),
+                  ActionChip(
+                    avatar: Icon(
+                      userRating != null ? Icons.star : Icons.star_border,
+                      size: 16,
+                      color: userRating != null
+                          ? Colors.amber
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                    label: Text(
+                      userRating != null
+                          ? 'Twoja ocena: $userRating / 10'
+                          : 'Oceń serial',
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onPressed: () => _showSeriesRatingSheet(series, userRating),
+                  ),
                   if (series.status != null && series.status!.trim().isNotEmpty)
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -383,6 +433,27 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
                 'Postęp: $watchedCount / $total odcinków',
                 style: theme.textTheme.bodySmall,
               ),
+              if (watchedMinutes > 0) ...[
+                const SizedBox(height: 2),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.schedule,
+                      size: 13,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      'Czas oglądania: ${formatWatchDuration(watchedMinutes)}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 6),
               LinearProgressIndicator(
                 value: series.totalEpisodes > 0
@@ -773,13 +844,179 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
     );
   }
 
+  Future<void> _showSeriesRatingSheet(
+    TvSeries series,
+    int? currentRating,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Twoja ocena: ${series.title}',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: List.generate(10, (index) {
+                    final rating = index + 1;
+                    final selected = currentRating == rating;
+                    return ChoiceChip(
+                      label: Text('$rating'),
+                      avatar: Icon(
+                        selected ? Icons.star : Icons.star_border,
+                        size: 16,
+                        color: selected ? Colors.amber : null,
+                      ),
+                      selected: selected,
+                      onSelected: (_) async {
+                        await widget.storage.setSeriesRating(
+                          series,
+                          rating,
+                          watchProvidersPl: _providers,
+                        );
+                        if (sheetContext.mounted) {
+                          Navigator.of(sheetContext).pop();
+                        }
+                      },
+                    );
+                  }),
+                ),
+                if (currentRating != null) ...[
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: () async {
+                        await widget.storage.setSeriesRating(
+                          series,
+                          null,
+                          watchProvidersPl: _providers,
+                        );
+                        if (sheetContext.mounted) {
+                          Navigator.of(sheetContext).pop();
+                        }
+                      },
+                      icon: const Icon(Icons.delete_outline, size: 18),
+                      label: const Text('Usuń ocenę'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _handleMarkUpToEpisode(
+    TvSeries series,
+    Episode ep,
+    Set<String> watchedKeys,
+  ) async {
+    final targetKeys = widget.storage.computeKeysUpToEpisode(
+      series,
+      ep.seasonNumber,
+      ep.episodeNumber,
+    );
+    final newCount = targetKeys.difference(watchedKeys).length;
+    final epCode = Episode.formatCode(ep.seasonNumber, ep.episodeNumber);
+
+    if (newCount == 0) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Wszystkie odcinki do $epCode są już oznaczone.'),
+        ),
+      );
+      return;
+    }
+
+    var confirmed = true;
+    if (newCount > 1 || ep.seasonNumber > 1) {
+      final result = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Oznacz do tego odcinka'),
+          content: Text(
+            'Oznaczyć $newCount odc. (od S01E01 do $epCode włącznie) jako obejrzane?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Anuluj'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Oznacz'),
+            ),
+          ],
+        ),
+      );
+      confirmed = result == true;
+    }
+
+    if (!confirmed) return;
+
+    final marked = await widget.storage.markUpToEpisode(
+      series,
+      ep.seasonNumber,
+      ep.episodeNumber,
+      currentSeasonEpisodes: _episodes,
+      watchProvidersPl: _providers,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Oznaczono $marked odc. (do $epCode).'),
+      ),
+    );
+  }
+
+  Future<void> _showEpisodeDetailSheet(TvSeries series, Episode ep) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => _EpisodeDetailSheet(
+        series: series,
+        episode: ep,
+        storage: widget.storage,
+        commentsService: _commentsService,
+        onMarkUpToHere: () {
+          Navigator.of(sheetContext).pop();
+          final currentWatched =
+              widget.storage.getSeries(widget.seriesId)?.watchedKeys ??
+                  const <String>{};
+          _handleMarkUpToEpisode(series, ep, currentWatched);
+        },
+      ),
+    );
+  }
+
   Widget _buildEpisodesSection(
     BuildContext context,
     TvSeries series,
+    WatchedSeries? watched,
     Set<String> watchedKeys,
     bool allSeasonWatched,
   ) {
     final theme = Theme.of(context);
+    final episodeRatings = watched?.episodeRatings ?? const <String, int>{};
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -828,21 +1065,54 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
         else
           ..._episodes.map((ep) {
             final isWatched = watchedKeys.contains(ep.key);
+            final epRating = episodeRatings[ep.key];
             final hasAirDate =
                 ep.airDate != null && ep.airDate!.trim().isNotEmpty;
+            final hasRuntime = ep.runtime != null && ep.runtime! > 0;
             final hasOverview = ep.overview.isNotEmpty;
 
+            final metaParts = <String>[
+              if (hasAirDate) ep.airDate!.trim(),
+              if (hasRuntime) '${ep.runtime} min',
+            ];
+
             Widget? subtitle;
-            if (hasAirDate || hasOverview) {
+            if (metaParts.isNotEmpty || epRating != null || hasOverview) {
               subtitle = Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (hasAirDate)
-                    Text(
-                      ep.airDate!.trim(),
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
+                  if (metaParts.isNotEmpty || epRating != null)
+                    Wrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (metaParts.isNotEmpty)
+                          Text(
+                            metaParts.join(' • '),
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        if (epRating != null)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.star,
+                                size: 12,
+                                color: Colors.amber,
+                              ),
+                              const SizedBox(width: 2),
+                              Text(
+                                '$epRating/10',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: Colors.amber,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                      ],
                     ),
                   if (hasOverview)
                     Text(
@@ -854,16 +1124,153 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
               );
             }
 
-            return CheckboxListTile(
+            return ListTile(
               contentPadding: EdgeInsets.zero,
-              value: isWatched,
-              onChanged: (_) => widget.storage.toggleEpisode(series, ep),
+              leading: Checkbox(
+                value: isWatched,
+                onChanged: (_) => widget.storage.toggleEpisode(series, ep),
+              ),
               title: Text(
                 '${Episode.formatCode(ep.seasonNumber, ep.episodeNumber)} • ${ep.name}',
               ),
               subtitle: subtitle,
+              onTap: () => _showEpisodeDetailSheet(series, ep),
+              onLongPress: () =>
+                  _handleMarkUpToEpisode(series, ep, watchedKeys),
+              trailing: PopupMenuButton<String>(
+                tooltip: 'Akcje odcinka',
+                icon: const Icon(Icons.more_vert, size: 20),
+                onSelected: (value) {
+                  switch (value) {
+                    case 'mark_up_to':
+                      _handleMarkUpToEpisode(series, ep, watchedKeys);
+                    case 'details':
+                      _showEpisodeDetailSheet(series, ep);
+                  }
+                },
+                itemBuilder: (context) => const [
+                  PopupMenuItem<String>(
+                    value: 'mark_up_to',
+                    child: Row(
+                      children: [
+                        Icon(Icons.done_all, size: 18),
+                        SizedBox(width: 8),
+                        Text('Oznacz do tego odcinka'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'details',
+                    child: Row(
+                      children: [
+                        Icon(Icons.rate_review_outlined, size: 18),
+                        SizedBox(width: 8),
+                        Text('Oceń i skomentuj'),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             );
           }),
+      ],
+    );
+  }
+
+  Widget _buildReviewsSection(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Recenzje widzów (${_reviews.length})',
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 10),
+        ..._reviews.map((review) {
+          final isExpanded = _expandedReviewIds.contains(review.id);
+          final isLong = review.content.length > 180;
+          final dateLabel = review.formattedDate;
+
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Card(
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            review.author,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (review.rating != null) ...[
+                          const Icon(Icons.star, size: 14, color: Colors.amber),
+                          const SizedBox(width: 3),
+                          Text(
+                            '${review.rating!.toStringAsFixed(1)}/10',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (dateLabel != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        dateLabel,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    Text(
+                      review.content,
+                      maxLines: isExpanded ? null : 3,
+                      overflow: isExpanded
+                          ? TextOverflow.visible
+                          : TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                    if (isLong)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton(
+                          style: TextButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () {
+                            setState(() {
+                              if (isExpanded) {
+                                _expandedReviewIds.remove(review.id);
+                              } else {
+                                _expandedReviewIds.add(review.id);
+                              }
+                            });
+                          },
+                          child: Text(isExpanded ? 'Zwiń' : 'Pokaż więcej'),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }),
       ],
     );
   }
@@ -989,6 +1396,417 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
       height: 162,
       color: Colors.blueGrey.shade800,
       child: const Icon(Icons.tv, size: 36, color: Colors.white54),
+    );
+  }
+}
+
+class _EpisodeDetailSheet extends StatefulWidget {
+  final TvSeries series;
+  final Episode episode;
+  final WatchStorage storage;
+  final EpisodeCommentsService commentsService;
+  final VoidCallback onMarkUpToHere;
+
+  const _EpisodeDetailSheet({
+    required this.series,
+    required this.episode,
+    required this.storage,
+    required this.commentsService,
+    required this.onMarkUpToHere,
+  });
+
+  @override
+  State<_EpisodeDetailSheet> createState() => _EpisodeDetailSheetState();
+}
+
+class _EpisodeDetailSheetState extends State<_EpisodeDetailSheet> {
+  final TextEditingController _commentController = TextEditingController();
+  final Set<String> _revealedSpoilerIds = {};
+  bool _isSpoiler = false;
+  bool _submitting = false;
+
+  @override
+  void dispose() {
+    _commentController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitComment() async {
+    final text = _commentController.text.trim();
+    if (text.isEmpty || _submitting) return;
+    setState(() => _submitting = true);
+    try {
+      await widget.commentsService.addComment(
+        seriesId: widget.series.id,
+        seasonNumber: widget.episode.seasonNumber,
+        episodeNumber: widget.episode.episodeNumber,
+        text: text,
+        isSpoiler: _isSpoiler,
+      );
+      if (!mounted) return;
+      _commentController.clear();
+      setState(() {
+        _isSpoiler = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Nie udało się dodać komentarza: $e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _submitting = false);
+      }
+    }
+  }
+
+  Future<void> _deleteComment(EpisodeComment comment) async {
+    try {
+      await widget.commentsService.deleteComment(comment);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Nie udało się usunąć komentarza: $e')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final ep = widget.episode;
+    final code = Episode.formatCode(ep.seasonNumber, ep.episodeNumber);
+    final viewInsets = MediaQuery.of(context).viewInsets;
+
+    return AnimatedBuilder(
+      animation: widget.storage,
+      builder: (context, _) {
+        final watched = widget.storage.getSeries(widget.series.id);
+        final isWatched = watched?.watchedKeys.contains(ep.key) ?? false;
+        final currentRating = watched?.episodeRatings[ep.key];
+        final canPost = widget.commentsService.canPost;
+        final currentUid = widget.commentsService.currentUserId;
+
+        return SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 16 + viewInsets.bottom),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.82,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$code • ${ep.name}',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        if (ep.airDate != null && ep.airDate!.trim().isNotEmpty)
+                          Text(
+                            ep.airDate!.trim(),
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        if (ep.runtime != null && ep.runtime! > 0)
+                          Text(
+                            '${ep.runtime} min',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (ep.overview.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(ep.overview),
+                    ],
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: () =>
+                              widget.storage.toggleEpisode(widget.series, ep),
+                          icon: Icon(
+                            isWatched
+                                ? Icons.check_box
+                                : Icons.check_box_outline_blank,
+                            size: 18,
+                          ),
+                          label: Text(
+                            isWatched ? 'Obejrzany' : 'Oznacz jako obejrzany',
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: widget.onMarkUpToHere,
+                          icon: const Icon(Icons.done_all, size: 18),
+                          label: const Text('Oznacz do tego odcinka'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          currentRating != null
+                              ? 'Twoja ocena odcinka: $currentRating / 10'
+                              : 'Oceń odcinek (1–10)',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (currentRating != null)
+                          TextButton(
+                            onPressed: () => widget.storage.setEpisodeRating(
+                              widget.series,
+                              ep,
+                              null,
+                            ),
+                            child: const Text('Usuń'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: List.generate(10, (idx) {
+                        final rating = idx + 1;
+                        final selected = currentRating == rating;
+                        return ChoiceChip(
+                          label: Text('$rating'),
+                          selected: selected,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => widget.storage.setEpisodeRating(
+                            widget.series,
+                            ep,
+                            selected ? null : rating,
+                          ),
+                        );
+                      }),
+                    ),
+                    const SizedBox(height: 20),
+                    const Divider(),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Komentarze do odcinka',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    if (!canPost)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Text(
+                          'Zaloguj się przez Google, aby czytać i dodawać komentarze do odcinków.',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      )
+                    else ...[
+                      TextField(
+                        controller: _commentController,
+                        maxLines: 3,
+                        minLines: 1,
+                        maxLength: EpisodeCommentsService.maxCommentLength,
+                        decoration: InputDecoration(
+                          hintText: 'Dodaj komentarz do $code...',
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          FilterChip(
+                            label: const Text('Spoiler'),
+                            avatar: Icon(
+                              _isSpoiler
+                                  ? Icons.visibility_off
+                                  : Icons.visibility_off_outlined,
+                              size: 16,
+                            ),
+                            selected: _isSpoiler,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (v) => setState(() => _isSpoiler = v),
+                          ),
+                          const Spacer(),
+                          FilledButton.icon(
+                            onPressed: _submitting ? null : _submitComment,
+                            icon: _submitting
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.send, size: 16),
+                            label: const Text('Wyślij'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      StreamBuilder<List<EpisodeComment>>(
+                        stream: widget.commentsService.watchComments(
+                          seriesId: widget.series.id,
+                          seasonNumber: ep.seasonNumber,
+                          episodeNumber: ep.episodeNumber,
+                        ),
+                        builder: (context, snapshot) {
+                          if (snapshot.connectionState ==
+                                  ConnectionState.waiting &&
+                              !snapshot.hasData) {
+                            return const Padding(
+                              padding: EdgeInsets.all(16),
+                              child: Center(child: CircularProgressIndicator()),
+                            );
+                          }
+                          if (snapshot.hasError) {
+                            return Text(
+                              'Nie udało się wczytać komentarzy: ${snapshot.error}',
+                              style: theme.textTheme.bodySmall,
+                            );
+                          }
+                          final comments = snapshot.data ?? const [];
+                          if (comments.isEmpty) {
+                            return Text(
+                              'Brak komentarzy do tego odcinka. Bądź pierwszy!',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            );
+                          }
+                          return Column(
+                            children: comments.map((comment) {
+                              final isOwn = currentUid != null &&
+                                  comment.authorUid == currentUid;
+                              final isHiddenSpoiler = comment.isSpoiler &&
+                                  !_revealedSpoilerIds.contains(comment.id);
+
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Card(
+                                  margin: EdgeInsets.zero,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(10),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                comment.authorName,
+                                                style: theme
+                                                    .textTheme.labelLarge
+                                                    ?.copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            if (comment.isSpoiler)
+                                              Container(
+                                                margin: const EdgeInsets.only(
+                                                  right: 6,
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.amber
+                                                      .withValues(alpha: 0.2),
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: const Text(
+                                                  'SPOILER',
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: Colors.amber,
+                                                  ),
+                                                ),
+                                              ),
+                                            Text(
+                                              comment.formattedDate,
+                                              style: theme.textTheme.labelSmall
+                                                  ?.copyWith(
+                                                color: theme.colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                            ),
+                                            if (isOwn)
+                                              IconButton(
+                                                tooltip: 'Usuń komentarz',
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                iconSize: 18,
+                                                onPressed: () =>
+                                                    _deleteComment(comment),
+                                                icon: const Icon(
+                                                  Icons.delete_outline,
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        if (isHiddenSpoiler)
+                                          OutlinedButton.icon(
+                                            onPressed: () {
+                                              setState(() {
+                                                _revealedSpoilerIds
+                                                    .add(comment.id);
+                                              });
+                                            },
+                                            icon: const Icon(
+                                              Icons.visibility,
+                                              size: 16,
+                                            ),
+                                            label: const Text('Pokaż spoiler'),
+                                          )
+                                        else
+                                          Text(comment.text),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

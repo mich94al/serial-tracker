@@ -369,16 +369,71 @@ class TmdbService {
         .toList();
   }
 
+  Future<List<SeriesReview>> getSeriesReviews(int seriesId) async {
+    if (!hasApiKey) {
+      return _demoReviews[seriesId] ?? _demoReviews[1396]!;
+    }
+
+    final plReviews = await _fetchReviews(seriesId, 'pl-PL');
+    final enReviews = await _fetchReviews(seriesId, 'en-US');
+
+    final seenIds = <String>{};
+    final combined = <SeriesReview>[];
+    for (final review in [...plReviews, ...enReviews]) {
+      final key = review.id.isNotEmpty
+          ? review.id
+          : '${review.author}_${review.createdAt ?? ''}';
+      if (review.content.isNotEmpty && seenIds.add(key)) {
+        combined.add(review);
+      }
+    }
+    return combined;
+  }
+
+  Future<List<SeriesReview>> _fetchReviews(
+    int seriesId,
+    String language,
+  ) async {
+    final data = await _getJson(
+      '/tv/$seriesId/reviews',
+      queryParameters: {'language': language},
+      errorPrefix: 'Błąd pobierania recenzji',
+    );
+    final results = (data['results'] as List<dynamic>? ?? const []);
+    final shortLang = language.split('-').first;
+    return results
+        .whereType<Map>()
+        .map(
+          (e) => SeriesReview.fromTmdbJson(
+            Map<String, dynamic>.from(e),
+            language: shortLang,
+          ),
+        )
+        .toList();
+  }
+
   Future<List<Episode>> getSeasonEpisodes(int seriesId, int seasonNumber) async {
     if (!hasApiKey) {
+      final demoSeries = _buildDemoSeries().firstWhere(
+        (s) => s.id == seriesId,
+        orElse: () => _buildDemoSeries().first,
+      );
+      final baseRuntime = demoSeries.averageEpisodeRuntime ?? 48;
+      final seasonSummary = demoSeries.seasons.where(
+        (s) => s.seasonNumber == seasonNumber,
+      );
+      final count = seasonSummary.isNotEmpty
+          ? seasonSummary.first.episodeCount
+          : 8;
       return List.generate(
-        8,
+        count,
         (i) => Episode(
           seasonNumber: seasonNumber,
           episodeNumber: i + 1,
           name: 'Odcinek ${i + 1} (dane demonstracyjne)',
           overview:
               'Dodaj klucz TMDB_API_KEY w GitHub Secrets, aby pobierać prawdziwe opisy i tytuły po polsku.',
+          runtime: baseRuntime + (i % 3) * 3,
         ),
       );
     }
@@ -594,6 +649,40 @@ class TmdbService {
     ],
   };
 
+  static const Map<int, List<SeriesReview>> _demoReviews = {
+    1396: [
+      SeriesReview(
+        id: 'demo-pl-1',
+        author: 'KamilNowak',
+        rating: 10.0,
+        createdAt: '2026-02-14T18:30:00Z',
+        language: 'pl',
+        content:
+            'Jeden z najlepiej napisanych seriali w historii telewizji. Przemiana Waltera White’a z nieśmiałego nauczyciela chemii w bezwzględnego Heisenberga jest poprowadzona z chirurgiczną precyzją. Każdy sezon podnosi stawkę, a zdjęcia, montaż i muzyka budują niesamowite napięcie aż do genialnego finału.',
+      ),
+      SeriesReview(
+        id: 'demo-en-1',
+        author: 'CinemaBuff99',
+        rating: 9.0,
+        createdAt: '2025-11-03T12:15:00Z',
+        language: 'en',
+        content:
+            'Masterclass in character development and pacing. Bryan Cranston and Aaron Paul deliver unforgettable performances across all five seasons.',
+      ),
+    ],
+    100088: [
+      SeriesReview(
+        id: 'demo-tlou-1',
+        author: 'AnnaK',
+        rating: 9.0,
+        createdAt: '2026-04-20T20:10:00Z',
+        language: 'pl',
+        content:
+            'Świetna adaptacja gry — klimat postapo, relacja Joela i Ellie oraz scenografia stoją na filmowym poziomie. Trzeci odcinek pierwszego sezonu to absolutne mistrzostwo narracji.',
+      ),
+    ],
+  };
+
   static List<TvSeries> _buildDemoSeries() => [
         const TvSeries(
           id: 1396,
@@ -604,6 +693,7 @@ class TmdbService {
           voteAverage: 8.9,
           totalEpisodes: 62,
           status: 'Ended',
+          episodeRunTime: [47],
           genreIds: [18, 80],
           genres: [
             TvGenre(id: 18, name: 'Dramat'),
@@ -626,6 +716,7 @@ class TmdbService {
           voteAverage: 8.0,
           totalEpisodes: 24,
           status: 'Returning Series',
+          episodeRunTime: const [60],
           genreIds: const [10765, 18],
           genres: const [
             TvGenre(id: 10765, name: 'Sci-Fi i Fantasy'),
@@ -653,6 +744,7 @@ class TmdbService {
           voteAverage: 8.6,
           totalEpisodes: 34,
           status: 'Returning Series',
+          episodeRunTime: const [55],
           genreIds: const [10765, 9648],
           genres: const [
             TvGenre(id: 10765, name: 'Sci-Fi i Fantasy'),
@@ -681,6 +773,7 @@ class TmdbService {
           voteAverage: 8.6,
           totalEpisodes: 16,
           status: 'Returning Series',
+          episodeRunTime: const [58],
           genreIds: const [18, 10765],
           genres: const [
             TvGenre(id: 18, name: 'Dramat'),
@@ -707,6 +800,7 @@ class TmdbService {
           voteAverage: 8.5,
           totalEpisodes: 28,
           status: 'Returning Series',
+          episodeRunTime: const [32],
           genreIds: const [18, 35],
           genres: const [
             TvGenre(id: 18, name: 'Dramat'),
@@ -734,6 +828,7 @@ class TmdbService {
           voteAverage: 8.4,
           totalEpisodes: 19,
           status: 'Returning Series',
+          episodeRunTime: const [48],
           genreIds: const [18, 10765, 9648],
           genres: const [
             TvGenre(id: 18, name: 'Dramat'),

@@ -2,8 +2,99 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidWatchedSeries(data) {
+      return data.seriesId is int &&
+          data.seriesId > 0 &&
+          data.title is string &&
+          data.title.size() >= 1 &&
+          data.title.size() <= 300 &&
+          data.watchedKeys is list &&
+          (!('userRating' in data) ||
+              data.userRating == null ||
+              (data.userRating is int &&
+                  data.userRating >= 1 &&
+                  data.userRating <= 10)) &&
+          (!('episodeRatings' in data) || data.episodeRatings is map) &&
+          (!('averageEpisodeRuntime' in data) ||
+              data.averageEpisodeRuntime == null ||
+              (data.averageEpisodeRuntime is int &&
+                  data.averageEpisodeRuntime > 0)) &&
+          (!('episodeRuntimes' in data) || data.episodeRuntimes is map);
+    }
+
+    function isValidEpisodeComment(data) {
+      return data.keys().hasAll([
+            'episodeKey',
+            'seriesId',
+            'seasonNumber',
+            'episodeNumber',
+            'authorUid',
+            'authorName',
+            'text',
+            'isSpoiler',
+            'createdAt'
+          ]) &&
+          data.keys().hasOnly([
+            'episodeKey',
+            'seriesId',
+            'seasonNumber',
+            'episodeNumber',
+            'authorUid',
+            'authorName',
+            'authorPhotoUrl',
+            'text',
+            'isSpoiler',
+            'createdAt'
+          ]) &&
+          data.authorUid is string &&
+          data.authorUid == request.auth.uid &&
+          data.authorName is string &&
+          data.authorName.size() >= 1 &&
+          data.authorName.size() <= 80 &&
+          (!('authorPhotoUrl' in data) ||
+              data.authorPhotoUrl == null ||
+              (data.authorPhotoUrl is string &&
+                  data.authorPhotoUrl.size() <= 500)) &&
+          data.episodeKey is string &&
+          data.episodeKey.size() >= 5 &&
+          data.episodeKey.size() <= 40 &&
+          data.seriesId is int &&
+          data.seriesId > 0 &&
+          data.seasonNumber is int &&
+          data.seasonNumber >= 0 &&
+          data.episodeNumber is int &&
+          data.episodeNumber > 0 &&
+          data.text is string &&
+          data.text.size() >= 1 &&
+          data.text.size() <= 1000 &&
+          data.isSpoiler is bool &&
+          data.createdAt is string &&
+          data.createdAt.size() >= 10 &&
+          data.createdAt.size() <= 40;
+    }
+
     match /users/{uid}/watched/{seriesId} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) &&
+          isValidWatchedSeries(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    match /episode_comments/{commentId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+          isValidEpisodeComment(request.resource.data);
+      allow update: if false;
+      allow delete: if isSignedIn() &&
+          resource.data.authorUid == request.auth.uid;
     }
 
     match /{document=**} {

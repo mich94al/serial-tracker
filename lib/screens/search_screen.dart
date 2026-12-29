@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../models/series.dart';
+import '../services/episode_comments_service.dart';
 import '../services/tmdb_service.dart';
 import '../services/watch_storage.dart';
 import 'series_detail_screen.dart';
@@ -31,11 +33,15 @@ enum _DiscoverSection {
 class SearchScreen extends StatefulWidget {
   final TmdbService tmdb;
   final WatchStorage storage;
+  final EpisodeCommentsService? commentsService;
+  final Duration debounceDuration;
 
   const SearchScreen({
     super.key,
     required this.tmdb,
     required this.storage,
+    this.commentsService,
+    this.debounceDuration = const Duration(milliseconds: 1000),
   });
 
   @override
@@ -44,6 +50,7 @@ class SearchScreen extends StatefulWidget {
 
 class _SearchScreenState extends State<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
+  Timer? _debounceTimer;
 
   _DiscoverSection _section = _DiscoverSection.trending;
   String _activeQuery = '';
@@ -69,6 +76,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   void dispose() {
+    _debounceTimer?.cancel();
     _controller.removeListener(_onControllerChanged);
     _controller.dispose();
     super.dispose();
@@ -78,6 +86,35 @@ class _SearchScreenState extends State<SearchScreen> {
     if (mounted) {
       setState(() {});
     }
+  }
+
+  void _onSearchTextChanged(String rawValue) {
+    _debounceTimer?.cancel();
+    final trimmed = rawValue.trim();
+
+    if (trimmed.isEmpty) {
+      if (_activeQuery.isNotEmpty) {
+        _activeQuery = '';
+        _loadResults();
+      }
+      return;
+    }
+
+    _debounceTimer = Timer(widget.debounceDuration, () {
+      if (!mounted) return;
+      final currentTrimmed = _controller.text.trim();
+      if (currentTrimmed.isEmpty) {
+        if (_activeQuery.isNotEmpty) {
+          _activeQuery = '';
+          _loadResults();
+        }
+        return;
+      }
+      if (currentTrimmed != _activeQuery) {
+        _activeQuery = currentTrimmed;
+        _loadResults();
+      }
+    });
   }
 
   Future<void> _loadGenres() async {
@@ -135,11 +172,13 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   void _submitSearch(String rawQuery) {
+    _debounceTimer?.cancel();
     _activeQuery = rawQuery.trim();
     _loadResults();
   }
 
   void _clearSearch() {
+    _debounceTimer?.cancel();
     _controller.clear();
     _activeQuery = '';
     _loadResults();
@@ -154,6 +193,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   void _toggleProvider(int providerId) {
+    _debounceTimer?.cancel();
     final nextProviderId =
         _selectedProviderId == providerId ? null : providerId;
     if (_controller.text.isNotEmpty || _activeQuery.isNotEmpty) {
@@ -167,6 +207,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   void _toggleGenre(int genreId) {
+    _debounceTimer?.cancel();
     final nextGenreId = _selectedGenreId == genreId ? null : genreId;
     if (_controller.text.isNotEmpty || _activeQuery.isNotEmpty) {
       _controller.clear();
@@ -232,6 +273,7 @@ class _SearchScreenState extends State<SearchScreen> {
           child: TextField(
             controller: _controller,
             textInputAction: TextInputAction.search,
+            onChanged: _onSearchTextChanged,
             onSubmitted: _submitSearch,
             decoration: InputDecoration(
               isDense: true,

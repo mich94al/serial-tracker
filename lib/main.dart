@@ -4,7 +4,9 @@ import 'firebase_options.dart';
 import 'screens/calendar_screen.dart';
 import 'screens/my_list_screen.dart';
 import 'screens/search_screen.dart';
+import 'screens/stats_screen.dart';
 import 'services/auth_service.dart';
+import 'services/episode_comments_service.dart';
 import 'services/notification_service.dart';
 import 'services/tmdb_service.dart';
 import 'services/watch_storage.dart';
@@ -33,6 +35,7 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
   final WatchStorage _storage = WatchStorage();
   final AuthService _auth = AuthService();
   final NotificationService _notifications = NotificationService();
+  final EpisodeCommentsService _comments = EpisodeCommentsService();
 
   @override
   void initState() {
@@ -55,6 +58,7 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
   @override
   void dispose() {
     _storage.removeListener(_onStorageChanged);
+    _comments.dispose();
     _notifications.dispose();
     _storage.dispose();
     super.dispose();
@@ -77,6 +81,7 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
         storage: _storage,
         auth: _auth,
         notifications: _notifications,
+        commentsService: _comments,
       ),
     );
   }
@@ -87,6 +92,7 @@ class HomeShell extends StatefulWidget {
   final WatchStorage storage;
   final AuthService auth;
   final NotificationService notifications;
+  final EpisodeCommentsService commentsService;
 
   const HomeShell({
     super.key,
@@ -94,6 +100,7 @@ class HomeShell extends StatefulWidget {
     required this.storage,
     required this.auth,
     required this.notifications,
+    required this.commentsService,
   });
 
   @override
@@ -140,7 +147,7 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    final titles = ['Moja lista', 'Odkrywaj', 'Kalendarz'];
+    final titles = ['Moja lista', 'Odkrywaj', 'Kalendarz', 'Statystyki'];
     return AnimatedBuilder(
       animation: widget.storage,
       builder: (context, _) {
@@ -235,16 +242,24 @@ class _HomeShellState extends State<HomeShell> {
               MyListScreen(
                 tmdb: widget.tmdb,
                 storage: widget.storage,
+                commentsService: widget.commentsService,
                 onGoToSearch: () => setState(() => _currentIndex = 1),
               ),
               SearchScreen(
                 tmdb: widget.tmdb,
                 storage: widget.storage,
+                commentsService: widget.commentsService,
               ),
               CalendarScreen(
                 tmdb: widget.tmdb,
                 storage: widget.storage,
                 notifications: widget.notifications,
+                onGoToSearch: () => setState(() => _currentIndex = 1),
+              ),
+              StatsScreen(
+                tmdb: widget.tmdb,
+                storage: widget.storage,
+                commentsService: widget.commentsService,
                 onGoToSearch: () => setState(() => _currentIndex = 1),
               ),
             ],
@@ -267,6 +282,11 @@ class _HomeShellState extends State<HomeShell> {
                 icon: Icon(Icons.calendar_month_outlined),
                 selectedIcon: Icon(Icons.calendar_month),
                 label: 'Kalendarz',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.bar_chart_outlined),
+                selectedIcon: Icon(Icons.bar_chart),
+                label: 'Statystyki',
               ),
             ],
           ),

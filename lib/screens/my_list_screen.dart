@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import '../models/series.dart';
+import '../services/episode_comments_service.dart';
 import '../services/tmdb_service.dart';
 import '../services/watch_storage.dart';
 import 'series_detail_screen.dart';
@@ -7,12 +8,14 @@ import 'series_detail_screen.dart';
 class MyListScreen extends StatefulWidget {
   final TmdbService tmdb;
   final WatchStorage storage;
+  final EpisodeCommentsService? commentsService;
   final VoidCallback onGoToSearch;
 
   const MyListScreen({
     super.key,
     required this.tmdb,
     required this.storage,
+    this.commentsService,
     required this.onGoToSearch,
   });
 
@@ -23,8 +26,8 @@ class MyListScreen extends StatefulWidget {
 class _MyListScreenState extends State<MyListScreen> {
   static const List<SeriesStatus> _statusOrder = [
     SeriesStatus.watching,
-    SeriesStatus.planToWatch,
     SeriesStatus.waitingForNewSeason,
+    SeriesStatus.planToWatch,
     SeriesStatus.completed,
     SeriesStatus.dropped,
   ];
@@ -32,6 +35,7 @@ class _MyListScreenState extends State<MyListScreen> {
   static const String _otherGroupLabel = 'Inne / brak danych';
 
   final Set<int> _busyIds = {};
+  final Set<SeriesStatus> _collapsedSections = {};
   SeriesStatus? _selectedStatus;
   int? _selectedProviderId;
   bool _groupByPlatform = false;
@@ -41,16 +45,29 @@ class _MyListScreenState extends State<MyListScreen> {
     if (_busyIds.contains(item.seriesId)) return;
     setState(() => _busyIds.add(item.seriesId));
     try {
-      final code = await widget.storage.markNextEpisodeWatched(
+      final result = await widget.storage.markNextEpisodeWatchedWithKey(
         item.seriesId,
         widget.tmdb,
       );
       if (!mounted) return;
-      _showSnackBar(
-        code != null
-            ? 'Oznaczono ${item.title} • $code'
-            : 'Wszystkie odcinki ${item.title} są już obejrzane!',
-      );
+      if (result != null) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 4),
+            content: Text('Oznaczono ${item.title} • ${result.code}'),
+            action: SnackBarAction(
+              label: 'Cofnij',
+              onPressed: () {
+                widget.storage.unmarkEpisode(item.seriesId, result.key);
+              },
+            ),
+          ),
+        );
+      } else {
+        _showSnackBar('Wszystkie odcinki ${item.title} są już obejrzane!');
+      }
     } catch (e) {
       if (!mounted) return;
       _showSnackBar('Nie udało się oznaczyć odcinka: $e');
@@ -521,12 +538,99 @@ class _MyListScreenState extends State<MyListScreen> {
   }
 
   Widget _buildFlatList(BuildContext context, List<WatchedSeries> items) {
-    return ListView.separated(
+    final byStatus = <SeriesStatus, List<WatchedSeries>>{};
+    for (final item in items) {
+      byStatus.putIfAbsent(item.effectiveStatus, () => []).add(item);
+    }
+
+    final entries = <Widget>[];
+    var sectionIndex = 0;
+    for (final status in _statusOrder) {
+      final sectionItems = byStatus[status];
+      if (sectionItems == null || sectionItems.isEmpty) continue;
+
+      final isCollapsed = _collapsedSections.contains(status);
+      final color = _statusColor(status);
+
+      entries.add(
+        Padding(
+          padding: EdgeInsets.only(
+            top: sectionIndex == 0 ? 4 : 16,
+            bottom: 8,
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () {
+              setState(() {
+                if (isCollapsed) {
+                  _collapsedSections.remove(status);
+                } else {
+                  _collapsedSections.add(status);
+                }
+              });
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+              child: Row(
+                children: [
+                  Icon(_statusIcon(status), size: 18, color: color),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      status.sectionTitlePl,
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: color,
+                          ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '${sectionItems.length}',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: color,
+                          ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    isCollapsed ? Icons.expand_more : Icons.expand_less,
+                    size: 20,
+                    color: Colors.white60,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      if (!isCollapsed) {
+        for (final item in sectionItems) {
+          entries.add(
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _buildSeriesCard(context, item),
+            ),
+          );
+        }
+      }
+      sectionIndex++;
+    }
+
+    return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-      itemCount: items.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
-      itemBuilder: (context, index) => _buildSeriesCard(context, items[index]),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      children: entries,
     );
   }
 
@@ -622,6 +726,9 @@ class _MyListScreenState extends State<MyListScreen> {
     final status = item.effectiveStatus;
     final statusColor = _statusColor(status);
     final providers = item.watchProvidersPl?.allUniqueProviders ?? const [];
+    final nextAir = item.nextEpisodeToAir;
+    final nextAirDateLabel =
+        nextAir != null ? formatNextEpisodeAirLabel(nextAir) : null;
 
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -635,6 +742,7 @@ class _MyListScreenState extends State<MyListScreen> {
                 initialTitle: item.title,
                 tmdb: widget.tmdb,
                 storage: widget.storage,
+                commentsService: widget.commentsService,
               ),
             ),
           );
@@ -683,7 +791,75 @@ class _MyListScreenState extends State<MyListScreen> {
                       ],
                     ),
                     const SizedBox(height: 4),
-                    _buildStatusChip(status, statusColor),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        _buildStatusChip(status, statusColor),
+                        if (item.userRating != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: Colors.amber.withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.star,
+                                  size: 12,
+                                  color: Colors.amber,
+                                ),
+                                const SizedBox(width: 3),
+                                Text(
+                                  '${item.userRating}/10',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.amber,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (nextAir != null && nextAirDateLabel != null) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.upcoming_outlined,
+                            size: 14,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              'Nowy odcinek: ${nextAir.code} • $nextAirDateLabel',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(
+                                    color:
+                                        Theme.of(context).colorScheme.primary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     if (providers.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       _buildProviderBadges(providers),

@@ -383,8 +383,17 @@ void main() {
     expect(storage.getSeries(1)?.effectiveStatus, SeriesStatus.dropped);
     expect(find.widgetWithText(ChoiceChip, 'Porzucone (1)'), findsOneWidget);
 
-    // Open menu again -> "Automatyczny" is now available -> reset to auto
-    await tester.tap(find.byIcon(Icons.more_vert).first);
+    // Open menu again for Breaking Bad (now in Porzucone section below Do obejrzenia)
+    final breakingBadCard = find.ancestor(
+      of: find.text('Breaking Bad'),
+      matching: find.byType(Card),
+    );
+    await tester.tap(
+      find.descendant(
+        of: breakingBadCard,
+        matching: find.byIcon(Icons.more_vert),
+      ),
+    );
     await tester.pumpAndSettle();
 
     expect(find.text('Automatyczny'), findsOneWidget);
