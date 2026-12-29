@@ -149,6 +149,22 @@ class _MyListScreenState extends State<MyListScreen> {
     }
   }
 
+  void _showUndoSnackBar(String message, VoidCallback onUndo) {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        persist: false,
+        duration: const Duration(seconds: 4),
+        content: Text(message),
+        action: SnackBarAction(
+          label: 'Cofnij',
+          onPressed: onUndo,
+        ),
+      ),
+    );
+  }
+
   Future<void> _toggleMovieWatched(WatchedMovie movie) async {
     final prevStatus = movie.status;
     final nextStatus = movie.isWatched
@@ -156,23 +172,13 @@ class _MyListScreenState extends State<MyListScreen> {
         : MovieStatus.watched;
     await widget.storage.setMovieStatus(movie.movieId, nextStatus);
     if (!mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        duration: const Duration(seconds: 4),
-        content: Text(
-          nextStatus == MovieStatus.watched
-              ? 'Oznaczono „${movie.title}” jako obejrzany'
-              : 'Przeniesiono „${movie.title}” do: Do obejrzenia',
-        ),
-        action: SnackBarAction(
-          label: 'Cofnij',
-          onPressed: () {
-            widget.storage.setMovieStatus(movie.movieId, prevStatus);
-          },
-        ),
-      ),
+    _showUndoSnackBar(
+      nextStatus == MovieStatus.watched
+          ? 'Oznaczono „${movie.title}” jako obejrzany'
+          : 'Przeniesiono „${movie.title}” do: Do obejrzenia',
+      () {
+        widget.storage.setMovieStatus(movie.movieId, prevStatus);
+      },
     );
   }
 
@@ -199,19 +205,11 @@ class _MyListScreenState extends State<MyListScreen> {
       );
       if (!mounted) return;
       if (result != null) {
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.hideCurrentSnackBar();
-        messenger.showSnackBar(
-          SnackBar(
-            duration: const Duration(seconds: 4),
-            content: Text('Oznaczono ${item.title} • ${result.code}'),
-            action: SnackBarAction(
-              label: 'Cofnij',
-              onPressed: () {
-                widget.storage.unmarkEpisode(item.seriesId, result.key);
-              },
-            ),
-          ),
+        _showUndoSnackBar(
+          'Oznaczono ${item.title} • ${result.code}',
+          () {
+            widget.storage.unmarkEpisode(item.seriesId, result.key);
+          },
         );
       } else {
         if (item.isNextUnwatchedUnaired() || !item.isCompleted) {
