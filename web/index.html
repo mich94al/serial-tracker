@@ -32,6 +32,67 @@
   </style>
 </head>
 <body>
+  <script>
+    (function () {
+      let deferredPrompt = null;
+
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        deferredPrompt = e;
+      });
+
+      window.addEventListener('appinstalled', function () {
+        deferredPrompt = null;
+      });
+
+      function detectPlatform() {
+        const ua = navigator.userAgent || '';
+        const isIpadOs = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+        if (/iPhone|iPad|iPod/i.test(ua) || isIpadOs) return 'ios';
+        if (/Android/i.test(ua)) return 'android';
+        return 'desktop';
+      }
+
+      function isIosSafari() {
+        const ua = navigator.userAgent || '';
+        const isIos = detectPlatform() === 'ios';
+        if (!isIos) return false;
+        const isOtherBrowser = /CriOS|FxiOS|EdgiOS|OPiOS|FBAN|FBAV|Instagram/i.test(ua);
+        return /Safari/i.test(ua) && !isOtherBrowser;
+      }
+
+      window.__pwaBridge = {
+        canInstall: function () {
+          return deferredPrompt !== null;
+        },
+        isStandalone: function () {
+          return (
+            window.matchMedia('(display-mode: standalone)').matches ||
+            window.navigator.standalone === true
+          );
+        },
+        platform: detectPlatform,
+        isIosSafari: isIosSafari,
+        currentUrl: function () {
+          return window.location.origin + window.location.pathname;
+        },
+        promptInstall: async function () {
+          if (!deferredPrompt) return 'unavailable';
+          try {
+            deferredPrompt.prompt();
+            const choice = await deferredPrompt.userChoice;
+            if (choice && choice.outcome === 'accepted') {
+              deferredPrompt = null;
+              return 'accepted';
+            }
+            return 'dismissed';
+          } catch (_) {
+            return 'unavailable';
+          }
+        }
+      };
+    })();
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

@@ -1,11 +1,14 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'firebase_options.dart';
 import 'screens/calendar_screen.dart';
+import 'screens/install_shortcut_screen.dart';
 import 'screens/my_list_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/settings_sheet.dart';
 import 'screens/stats_screen.dart';
+import 'screens/welcome_screen.dart';
 import 'services/auth_service.dart';
 import 'services/episode_comments_service.dart';
 import 'services/home_widget_service.dart';
@@ -27,13 +30,17 @@ Future<void> main() async {
 }
 
 class SerialTrackerApp extends StatefulWidget {
-  const SerialTrackerApp({super.key});
+  final bool? initialOfflineAccepted;
+
+  const SerialTrackerApp({super.key, this.initialOfflineAccepted});
 
   @override
   State<SerialTrackerApp> createState() => _SerialTrackerAppState();
 }
 
 class _SerialTrackerAppState extends State<SerialTrackerApp> {
+  static const String _offlineAcceptedKey = 'onboarding_offline_accepted';
+
   final TmdbService _tmdb = TmdbService();
   final WatchStorage _storage = WatchStorage();
   final AuthService _auth = AuthService();
@@ -42,9 +49,18 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
   final ThemeSettings _themeSettings = ThemeSettings();
   final HomeWidgetService _homeWidget = HomeWidgetService();
 
+  bool _offlineAccepted = false;
+  bool _onboardingLoaded = false;
+
   @override
   void initState() {
     super.initState();
+    if (widget.initialOfflineAccepted != null) {
+      _offlineAccepted = widget.initialOfflineAccepted!;
+      _onboardingLoaded = true;
+    } else {
+      _loadOnboardingState();
+    }
     _themeSettings.load();
     _storage.addListener(_onStorageChanged);
     _storage.load();
@@ -54,6 +70,43 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
         _notifications.syncNotifications(_storage.allSeries);
       }
     });
+  }
+
+  Future<void> _loadOnboardingState() async {
+    bool accepted = false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      accepted = prefs.getBool(_offlineAcceptedKey) ?? false;
+    } catch (_) {
+      accepted = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _offlineAccepted = accepted;
+      _onboardingLoaded = true;
+    });
+  }
+
+  Future<void> _acceptOfflineMode() async {
+    setState(() {
+      _offlineAccepted = true;
+      _onboardingLoaded = true;
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_offlineAcceptedKey, true);
+    } catch (_) {}
+  }
+
+  Future<void> _resetOnboardingOnSignOut() async {
+    setState(() {
+      _offlineAccepted = false;
+      _onboardingLoaded = true;
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_offlineAcceptedKey);
+    } catch (_) {}
   }
 
   void _onStorageChanged() {
@@ -76,22 +129,44 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: _themeSettings,
+      animation: Listenable.merge([_themeSettings, _storage]),
       builder: (context, _) {
-        return MaterialApp(
-          title: 'Serial Tracker',
-          debugShowCheckedModeBanner: false,
-          themeMode: _themeSettings.themeMode,
-          theme: _themeSettings.buildLightTheme(),
-          darkTheme: _themeSettings.buildDarkTheme(),
-          home: HomeShell(
+        final isSignedIn = _storage.currentUser != null;
+        final Widget homeWidget;
+        if (isSignedIn || _offlineAccepted) {
+          homeWidget = HomeShell(
             tmdb: _tmdb,
             storage: _storage,
             auth: _auth,
             notifications: _notifications,
             commentsService: _comments,
             themeSettings: _themeSettings,
-          ),
+            onSignedOut: _resetOnboardingOnSignOut,
+          );
+        } else if (!_onboardingLoaded) {
+          homeWidget = const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        } else {
+          homeWidget = WelcomeScreen(
+            auth: _auth,
+            onContinueOffline: _acceptOfflineMode,
+            onSignedIn: () {
+              if (mounted) setState(() {});
+            },
+          );
+        }
+
+        return MaterialApp(
+          title: 'Serial Tracker',
+          debugShowCheckedModeBanner: false,
+          themeMode: _themeSettings.themeMode,
+          theme: _themeSettings.buildLightTheme(),
+          darkTheme: _themeSettings.buildDarkTheme(),
+          routes: {
+            '/install': (_) => const InstallShortcutScreen(),
+          },
+          home: homeWidget,
         );
       },
     );
@@ -105,6 +180,7 @@ class HomeShell extends StatefulWidget {
   final NotificationService notifications;
   final EpisodeCommentsService commentsService;
   final ThemeSettings? themeSettings;
+  final VoidCallback? onSignedOut;
 
   const HomeShell({
     super.key,
@@ -114,6 +190,7 @@ class HomeShell extends StatefulWidget {
     required this.notifications,
     required this.commentsService,
     this.themeSettings,
+    this.onSignedOut,
   });
 
   @override
@@ -152,6 +229,7 @@ class _HomeShellState extends State<HomeShell> {
 
   Future<void> _handleSignOut() async {
     await widget.auth.signOut();
+    widget.onSignedOut?.call();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(

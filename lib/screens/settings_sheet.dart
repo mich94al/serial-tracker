@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import '../services/theme_settings.dart';
 import '../services/tmdb_service.dart';
+import 'install_shortcut_screen.dart';
 
 /// Dolny panel ustawień wyglądu i pamięci podręcznej offline.
 Future<void> showAppSettingsSheet(
@@ -63,6 +64,22 @@ Future<void> showAppSettingsSheet(
                         themeSettings.setDynamicPosterColors(value),
                   ),
                   const Divider(height: 24),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.add_to_home_screen),
+                    title: const Text('Dodaj skrót na ekran główny'),
+                    subtitle: const Text(
+                      'Instalacja PWA jednym kliknięciem na Androidzie i instrukcja dla iOS.',
+                    ),
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const InstallShortcutScreen(),
+                        ),
+                      );
+                    },
+                  ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.cleaning_services_outlined),
