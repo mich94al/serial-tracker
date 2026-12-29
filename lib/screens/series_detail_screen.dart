@@ -1,9 +1,12 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/series.dart';
 import '../services/episode_comments_service.dart';
+import '../services/theme_settings.dart';
 import '../services/tmdb_service.dart';
 import '../services/watch_storage.dart';
+import '../widgets/poster_image.dart';
 
 class SeriesDetailScreen extends StatefulWidget {
   final int seriesId;
@@ -11,6 +14,7 @@ class SeriesDetailScreen extends StatefulWidget {
   final TmdbService tmdb;
   final WatchStorage storage;
   final EpisodeCommentsService? commentsService;
+  final ThemeSettings? themeSettings;
 
   const SeriesDetailScreen({
     super.key,
@@ -19,6 +23,7 @@ class SeriesDetailScreen extends StatefulWidget {
     required this.tmdb,
     required this.storage,
     this.commentsService,
+    this.themeSettings,
   });
 
   @override
@@ -35,6 +40,7 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
   List<TvSeries> _recommendations = const [];
   List<SeriesReview> _reviews = const [];
   final Set<String> _expandedReviewIds = {};
+  ColorScheme? _dynamicScheme;
 
   EpisodeCommentsService? _ownedCommentsService;
   EpisodeCommentsService get _commentsService =>
@@ -58,6 +64,22 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
   void dispose() {
     _ownedCommentsService?.dispose();
     super.dispose();
+  }
+
+  Future<void> _extractDynamicColors(String? posterUrl) async {
+    final enabled = widget.themeSettings?.dynamicPosterColors ?? true;
+    if (!enabled || posterUrl == null || posterUrl.isEmpty || !mounted) return;
+    final brightness = Theme.of(context).brightness;
+    try {
+      final scheme = await ColorScheme.fromImageProvider(
+        provider: CachedNetworkImageProvider(posterUrl),
+        brightness: brightness,
+      );
+      if (!mounted) return;
+      setState(() => _dynamicScheme = scheme);
+    } catch (_) {
+      // Fallback do domyślnego motywu, np. w testach lub offline.
+    }
   }
 
   Future<T> _tryLoad<T>(Future<T> Function() loader, T fallback) async {
@@ -140,6 +162,7 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
         _loading = false;
         _refreshing = false;
       });
+      _extractDynamicColors(details.posterUrl);
 
       if (nextSeason != null) {
         await _loadEpisodes(nextSeason);
@@ -233,85 +256,95 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: widget.storage,
-      builder: (context, _) {
-        final series = _series;
-        final watched = widget.storage.getSeries(widget.seriesId);
-        final watchedKeys = watched?.watchedKeys ?? const <String>{};
+    final baseTheme = Theme.of(context);
+    final effectiveTheme = (_dynamicScheme != null &&
+            (widget.themeSettings?.dynamicPosterColors ?? true))
+        ? (widget.themeSettings?.applyDynamicScheme(baseTheme, _dynamicScheme!) ??
+            ThemeData(useMaterial3: true, colorScheme: _dynamicScheme!))
+        : baseTheme;
 
-        final allSeasonWatched = _episodes.isNotEmpty &&
-            _episodes.every((ep) => watchedKeys.contains(ep.key));
+    return Theme(
+      data: effectiveTheme,
+      child: AnimatedBuilder(
+        animation: widget.storage,
+        builder: (context, _) {
+          final series = _series;
+          final watched = widget.storage.getSeries(widget.seriesId);
+          final watchedKeys = watched?.watchedKeys ?? const <String>{};
 
-        return Scaffold(
-          appBar: AppBar(
-            title: Text(series?.title ?? widget.initialTitle),
-            actions: [
-              IconButton(
-                tooltip: 'Odśwież dane',
-                onPressed: (_loading || _refreshing)
-                    ? null
-                    : () => _loadSeries(isRefresh: true),
-                icon: _refreshing
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.refresh),
-              ),
-            ],
-          ),
-          body: _loading
-              ? const Center(child: CircularProgressIndicator())
-              : _error != null && series == null
-                  ? Center(child: Text(_error!))
-                  : series == null
-                      ? const Center(child: Text('Brak danych o serialu.'))
-                      : ListView(
-                          padding: const EdgeInsets.all(16),
-                          children: [
-                            _buildHeader(context, series, watched),
-                            const SizedBox(height: 16),
-                            _buildActionsSection(context, series, watched),
-                            if (series.nextEpisodeToAir != null) ...[
-                              const SizedBox(height: 12),
-                              _buildNextEpisodeBanner(
-                                context,
-                                series.nextEpisodeToAir!,
-                              ),
-                            ],
-                            if (series.overview.isNotEmpty) ...[
+          final allSeasonWatched = _episodes.isNotEmpty &&
+              _episodes.every((ep) => watchedKeys.contains(ep.key));
+
+          return Scaffold(
+            appBar: AppBar(
+              title: Text(series?.title ?? widget.initialTitle),
+              actions: [
+                IconButton(
+                  tooltip: 'Odśwież dane',
+                  onPressed: (_loading || _refreshing)
+                      ? null
+                      : () => _loadSeries(isRefresh: true),
+                  icon: _refreshing
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh),
+                ),
+              ],
+            ),
+            body: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _error != null && series == null
+                    ? Center(child: Text(_error!))
+                    : series == null
+                        ? const Center(child: Text('Brak danych o serialu.'))
+                        : ListView(
+                            padding: const EdgeInsets.all(16),
+                            children: [
+                              _buildHeader(context, series, watched),
                               const SizedBox(height: 16),
-                              Text(series.overview),
-                            ],
-                            const SizedBox(height: 24),
-                            _buildProvidersSection(context),
-                            if (_cast.isNotEmpty) ...[
+                              _buildActionsSection(context, series, watched),
+                              if (series.nextEpisodeToAir != null) ...[
+                                const SizedBox(height: 12),
+                                _buildNextEpisodeBanner(
+                                  context,
+                                  series.nextEpisodeToAir!,
+                                ),
+                              ],
+                              if (series.overview.isNotEmpty) ...[
+                                const SizedBox(height: 16),
+                                Text(series.overview),
+                              ],
                               const SizedBox(height: 24),
-                              _buildCastSection(context),
-                            ],
-                            const SizedBox(height: 24),
-                            _buildEpisodesSection(
-                              context,
-                              series,
-                              watched,
-                              watchedKeys,
-                              allSeasonWatched,
-                            ),
-                            if (_reviews.isNotEmpty) ...[
+                              _buildProvidersSection(context),
+                              if (_cast.isNotEmpty) ...[
+                                const SizedBox(height: 24),
+                                _buildCastSection(context),
+                              ],
                               const SizedBox(height: 24),
-                              _buildReviewsSection(context),
+                              _buildEpisodesSection(
+                                context,
+                                series,
+                                watched,
+                                watchedKeys,
+                                allSeasonWatched,
+                              ),
+                              if (_reviews.isNotEmpty) ...[
+                                const SizedBox(height: 24),
+                                _buildReviewsSection(context),
+                              ],
+                              if (_recommendations.isNotEmpty) ...[
+                                const SizedBox(height: 24),
+                                _buildRecommendationsSection(context),
+                              ],
+                              const SizedBox(height: 16),
                             ],
-                            if (_recommendations.isNotEmpty) ...[
-                              const SizedBox(height: 24),
-                              _buildRecommendationsSection(context),
-                            ],
-                            const SizedBox(height: 16),
-                          ],
-                        ),
-        );
-      },
+                          ),
+          );
+        },
+      ),
     );
   }
 
@@ -327,22 +360,35 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
         : _episodes.length;
     final userRating = watched?.userRating;
     final watchedMinutes = watched?.totalWatchedMinutes ?? 0;
+    final hasAccent = _dynamicScheme != null &&
+        (widget.themeSettings?.dynamicPosterColors ?? true);
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: series.posterUrl != null
-              ? Image.network(
-                  series.posterUrl!,
-                  width: 100,
-                  height: 150,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => _placeholderPoster(),
-                )
-              : _placeholderPoster(),
-        ),
+    return Container(
+      padding: hasAccent ? const EdgeInsets.all(12) : EdgeInsets.zero,
+      decoration: hasAccent
+          ? BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  theme.colorScheme.primaryContainer.withValues(alpha: 0.35),
+                  theme.colorScheme.surface.withValues(alpha: 0.0),
+                ],
+              ),
+            )
+          : null,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppCachedImage(
+            imageUrl: series.posterUrl,
+            width: 100,
+            height: 150,
+            borderRadius: BorderRadius.circular(12),
+            fallbackIcon: Icons.tv,
+            fallbackIconSize: 40,
+          ),
         const SizedBox(width: 16),
         Expanded(
           child: Column(
@@ -464,6 +510,7 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
           ),
         ),
       ],
+      ),
     );
   }
 
@@ -1360,15 +1407,6 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _placeholderPoster() {
-    return Container(
-      width: 100,
-      height: 150,
-      color: Colors.blueGrey.shade800,
-      child: const Icon(Icons.tv, size: 40, color: Colors.white54),
     );
   }
 

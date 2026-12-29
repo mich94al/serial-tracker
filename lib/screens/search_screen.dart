@@ -2,8 +2,11 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../models/series.dart';
 import '../services/episode_comments_service.dart';
+import '../services/theme_settings.dart';
 import '../services/tmdb_service.dart';
 import '../services/watch_storage.dart';
+import '../widgets/poster_image.dart';
+import 'movie_detail_screen.dart';
 import 'series_detail_screen.dart';
 
 enum _DiscoverSection {
@@ -34,6 +37,7 @@ class SearchScreen extends StatefulWidget {
   final TmdbService tmdb;
   final WatchStorage storage;
   final EpisodeCommentsService? commentsService;
+  final ThemeSettings? themeSettings;
   final Duration debounceDuration;
 
   const SearchScreen({
@@ -41,6 +45,7 @@ class SearchScreen extends StatefulWidget {
     required this.tmdb,
     required this.storage,
     this.commentsService,
+    this.themeSettings,
     this.debounceDuration = const Duration(milliseconds: 1000),
   });
 
@@ -52,13 +57,15 @@ class _SearchScreenState extends State<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
   Timer? _debounceTimer;
 
+  MediaType _mediaType = MediaType.tv;
   _DiscoverSection _section = _DiscoverSection.trending;
   String _activeQuery = '';
   int? _selectedProviderId;
   int? _selectedGenreId;
 
   List<TvGenre> _genres = const [];
-  List<TvSeries> _results = const [];
+  List<TvSeries> _seriesResults = const [];
+  List<Movie> _movieResults = const [];
   bool _loading = true;
   String? _error;
   int _requestId = 0;
@@ -117,10 +124,24 @@ class _SearchScreenState extends State<SearchScreen> {
     });
   }
 
+  void _selectMediaType(MediaType type) {
+    if (_mediaType == type) return;
+    _debounceTimer?.cancel();
+    setState(() {
+      _mediaType = type;
+      _selectedGenreId = null;
+    });
+    _loadGenres();
+    _loadResults();
+  }
+
   Future<void> _loadGenres() async {
+    final targetType = _mediaType;
     try {
-      final genres = await widget.tmdb.getGenres();
-      if (!mounted) return;
+      final genres = targetType == MediaType.tv
+          ? await widget.tmdb.getGenres()
+          : await widget.tmdb.getMovieGenres();
+      if (!mounted || targetType != _mediaType) return;
       setState(() {
         _genres = genres;
       });
@@ -131,37 +152,66 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Future<void> _loadResults() async {
     final requestId = ++_requestId;
+    final targetType = _mediaType;
     setState(() {
       _loading = true;
       _error = null;
     });
 
     try {
-      final List<TvSeries> fetched;
-      if (_activeQuery.isNotEmpty) {
-        fetched = await widget.tmdb.searchSeries(_activeQuery);
-      } else if (_hasActiveFilters) {
-        final sortBy = _section == _DiscoverSection.topRated
-            ? 'vote_average.desc'
-            : 'popularity.desc';
-        fetched = await widget.tmdb.discoverSeries(
-          watchProviderId: _selectedProviderId,
-          genreId: _selectedGenreId,
-          sortBy: sortBy,
-        );
-      } else {
-        fetched = switch (_section) {
-          _DiscoverSection.trending => await widget.tmdb.getTrendingSeries(),
-          _DiscoverSection.popular => await widget.tmdb.getPopularSeries(),
-          _DiscoverSection.topRated => await widget.tmdb.getTopRatedSeries(),
-        };
-      }
+      if (targetType == MediaType.tv) {
+        final List<TvSeries> fetched;
+        if (_activeQuery.isNotEmpty) {
+          fetched = await widget.tmdb.searchSeries(_activeQuery);
+        } else if (_hasActiveFilters) {
+          final sortBy = _section == _DiscoverSection.topRated
+              ? 'vote_average.desc'
+              : 'popularity.desc';
+          fetched = await widget.tmdb.discoverSeries(
+            watchProviderId: _selectedProviderId,
+            genreId: _selectedGenreId,
+            sortBy: sortBy,
+          );
+        } else {
+          fetched = switch (_section) {
+            _DiscoverSection.trending => await widget.tmdb.getTrendingSeries(),
+            _DiscoverSection.popular => await widget.tmdb.getPopularSeries(),
+            _DiscoverSection.topRated => await widget.tmdb.getTopRatedSeries(),
+          };
+        }
 
-      if (!mounted || requestId != _requestId) return;
-      setState(() {
-        _results = fetched;
-        _loading = false;
-      });
+        if (!mounted || requestId != _requestId) return;
+        setState(() {
+          _seriesResults = fetched;
+          _loading = false;
+        });
+      } else {
+        final List<Movie> fetched;
+        if (_activeQuery.isNotEmpty) {
+          fetched = await widget.tmdb.searchMovies(_activeQuery);
+        } else if (_hasActiveFilters) {
+          final sortBy = _section == _DiscoverSection.topRated
+              ? 'vote_average.desc'
+              : 'popularity.desc';
+          fetched = await widget.tmdb.discoverMovies(
+            watchProviderId: _selectedProviderId,
+            genreId: _selectedGenreId,
+            sortBy: sortBy,
+          );
+        } else {
+          fetched = switch (_section) {
+            _DiscoverSection.trending => await widget.tmdb.getTrendingMovies(),
+            _DiscoverSection.popular => await widget.tmdb.getPopularMovies(),
+            _DiscoverSection.topRated => await widget.tmdb.getTopRatedMovies(),
+          };
+        }
+
+        if (!mounted || requestId != _requestId) return;
+        setState(() {
+          _movieResults = fetched;
+          _loading = false;
+        });
+      }
     } catch (e) {
       if (!mounted || requestId != _requestId) return;
       setState(() {
@@ -241,6 +291,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isSearching = _activeQuery.isNotEmpty;
+    final isMovies = _mediaType == MediaType.movie;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -269,7 +320,32 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          child: SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<MediaType>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment<MediaType>(
+                  value: MediaType.tv,
+                  icon: Icon(Icons.tv, size: 16),
+                  label: Text('Seriale'),
+                ),
+                ButtonSegment<MediaType>(
+                  value: MediaType.movie,
+                  icon: Icon(Icons.movie_outlined, size: 16),
+                  label: Text('Filmy'),
+                ),
+              ],
+              selected: {_mediaType},
+              onSelectionChanged: (set) {
+                if (set.isNotEmpty) _selectMediaType(set.first);
+              },
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: TextField(
             controller: _controller,
             textInputAction: TextInputAction.search,
@@ -277,7 +353,9 @@ class _SearchScreenState extends State<SearchScreen> {
             onSubmitted: _submitSearch,
             decoration: InputDecoration(
               isDense: true,
-              hintText: 'Szukaj serialu (np. Breaking Bad)...',
+              hintText: isMovies
+                  ? 'Szukaj filmu (np. Diuna, Oppenheimer)...'
+                  : 'Szukaj serialu (np. Breaking Bad)...',
               prefixIcon: const Icon(Icons.search),
               suffixIcon: _controller.text.isNotEmpty || _activeQuery.isNotEmpty
                   ? IconButton(
@@ -339,28 +417,21 @@ class _SearchScreenState extends State<SearchScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (_hasActiveFilters)
+              if (_hasActiveFilters && !isSearching)
                 TextButton.icon(
                   onPressed: _clearFilters,
                   icon: const Icon(Icons.filter_alt_off, size: 16),
                   label: const Text('Wyczyść filtry'),
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    textStyle: const TextStyle(fontSize: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
                   ),
                 ),
             ],
           ),
         ),
         Expanded(
-          child: AnimatedBuilder(
-            animation: widget.storage,
-            builder: (context, _) => _buildBody(theme),
-          ),
+          child: _buildResultsList(theme, isMovies),
         ),
       ],
     );
@@ -369,7 +440,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget _buildProviderBar() {
     const providers = TmdbService.popularPolishProviders;
     return SizedBox(
-      height: 38,
+      height: 40,
       child: ListView.separated(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         scrollDirection: Axis.horizontal,
@@ -379,19 +450,16 @@ class _SearchScreenState extends State<SearchScreen> {
           final provider = providers[index];
           final selected = _selectedProviderId == provider.providerId;
           return FilterChip(
-            avatar: ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: provider.logoUrl != null
-                  ? Image.network(
-                      provider.logoUrl!,
-                      width: 18,
-                      height: 18,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) =>
-                          const Icon(Icons.play_circle_outline, size: 16),
-                    )
-                  : const Icon(Icons.play_circle_outline, size: 16),
-            ),
+            avatar: provider.logoUrl != null
+                ? AppCachedImage(
+                    imageUrl: provider.logoUrl,
+                    width: 18,
+                    height: 18,
+                    borderRadius: BorderRadius.circular(4),
+                    fallbackIcon: Icons.live_tv,
+                    fallbackIconSize: 14,
+                  )
+                : const Icon(Icons.live_tv, size: 16),
             label: Text(provider.providerName),
             selected: selected,
             showCheckmark: false,
@@ -405,7 +473,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _buildGenreBar() {
     return SizedBox(
-      height: 36,
+      height: 38,
       child: ListView.separated(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         scrollDirection: Axis.horizontal,
@@ -426,110 +494,147 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  Widget _buildBody(ThemeData theme) {
+  Widget _buildResultsList(ThemeData theme, bool isMovies) {
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
-
     if (_error != null) {
-      return RefreshIndicator(
-        onRefresh: _loadResults,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
+      return Center(
+        child: Padding(
           padding: const EdgeInsets.all(24),
-          children: [
-            const SizedBox(height: 48),
-            const Icon(Icons.error_outline, size: 42, color: Colors.redAccent),
-            const SizedBox(height: 12),
-            Text(
-              _error!,
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            Center(
-              child: FilledButton.tonalIcon(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_error!, textAlign: TextAlign.center),
+              const SizedBox(height: 12),
+              FilledButton.tonalIcon(
                 onPressed: _loadResults,
                 icon: const Icon(Icons.refresh),
                 label: const Text('Spróbuj ponownie'),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }
 
-    if (_results.isEmpty) {
-      return RefreshIndicator(
-        onRefresh: _loadResults,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(24),
-          children: [
-            const SizedBox(height: 48),
-            const Icon(Icons.live_tv, size: 44, color: Colors.white54),
-            const SizedBox(height: 12),
-            const Text(
-              'Nie znaleziono seriali.',
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      );
-    }
-
-    return RefreshIndicator(
-      onRefresh: _loadResults,
-      child: ListView.separated(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-        itemCount: _results.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 8),
-        itemBuilder: (context, index) {
-          final series = _results[index];
-          final inList = widget.storage.getSeries(series.id) != null;
-          return _buildSeriesCard(theme, series, inList);
+    if (isMovies) {
+      if (_movieResults.isEmpty) {
+        return const Center(child: Text('Nie znaleziono filmów.'));
+      }
+      return AnimatedBuilder(
+        animation: widget.storage,
+        builder: (context, _) {
+          return ListView.separated(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            itemCount: _movieResults.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 8),
+            itemBuilder: (context, index) {
+              final movie = _movieResults[index];
+              final inList = widget.storage.getMovie(movie.id) != null;
+              return _buildMediaCard(
+                theme: theme,
+                title: movie.title,
+                overview: movie.overview,
+                posterUrl: movie.posterUrl,
+                voteAverage: movie.voteAverage,
+                year: movie.releaseYear,
+                inList: inList,
+                fallbackIcon: Icons.movie_outlined,
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => MovieDetailScreen(
+                        movieId: movie.id,
+                        initialTitle: movie.title,
+                        tmdb: widget.tmdb,
+                        storage: widget.storage,
+                        themeSettings: widget.themeSettings,
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+          );
         },
-      ),
+      );
+    }
+
+    if (_seriesResults.isEmpty) {
+      return const Center(child: Text('Nie znaleziono seriali.'));
+    }
+    return AnimatedBuilder(
+      animation: widget.storage,
+      builder: (context, _) {
+        return ListView.separated(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          itemCount: _seriesResults.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 8),
+          itemBuilder: (context, index) {
+            final series = _seriesResults[index];
+            final inList = widget.storage.getSeries(series.id) != null;
+            final year =
+                series.firstAirDate != null && series.firstAirDate!.length >= 4
+                    ? series.firstAirDate!.substring(0, 4)
+                    : null;
+            return _buildMediaCard(
+              theme: theme,
+              title: series.title,
+              overview: series.overview,
+              posterUrl: series.posterUrl,
+              voteAverage: series.voteAverage,
+              year: year,
+              inList: inList,
+              fallbackIcon: Icons.tv,
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => SeriesDetailScreen(
+                      seriesId: series.id,
+                      initialTitle: series.title,
+                      tmdb: widget.tmdb,
+                      storage: widget.storage,
+                      commentsService: widget.commentsService,
+                      themeSettings: widget.themeSettings,
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        );
+      },
     );
   }
 
-  Widget _buildSeriesCard(ThemeData theme, TvSeries series, bool inList) {
-    final year =
-        series.firstAirDate != null && series.firstAirDate!.length >= 4
-            ? series.firstAirDate!.substring(0, 4)
-            : null;
-
+  Widget _buildMediaCard({
+    required ThemeData theme,
+    required String title,
+    required String overview,
+    required String? posterUrl,
+    required double voteAverage,
+    required String? year,
+    required bool inList,
+    required IconData fallbackIcon,
+    required VoidCallback onTap,
+  }) {
     return Card(
       clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
       child: InkWell(
-        onTap: () {
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => SeriesDetailScreen(
-                seriesId: series.id,
-                initialTitle: series.title,
-                tmdb: widget.tmdb,
-                storage: widget.storage,
-              ),
-            ),
-          );
-        },
+        onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(10),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ClipRRect(
+              AppCachedImage(
+                imageUrl: posterUrl,
+                width: 52,
+                height: 78,
                 borderRadius: BorderRadius.circular(8),
-                child: series.posterUrl != null
-                    ? Image.network(
-                        series.posterUrl!,
-                        width: 52,
-                        height: 78,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => _placeholder(),
-                      )
-                    : _placeholder(),
+                fallbackIcon: fallbackIcon,
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -537,7 +642,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      series.title,
+                      title,
                       style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
@@ -550,7 +655,7 @@ class _SearchScreenState extends State<SearchScreen> {
                       runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        if (series.voteAverage > 0)
+                        if (voteAverage > 0)
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,
@@ -570,9 +675,9 @@ class _SearchScreenState extends State<SearchScreen> {
                                 ),
                                 const SizedBox(width: 2),
                                 Text(
-                                  series.voteAverage.toStringAsFixed(1),
+                                  voteAverage.toStringAsFixed(1),
                                   style: const TextStyle(
-                                    fontSize: 11.5,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: Colors.amber,
                                   ),
@@ -621,9 +726,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      series.overview.isNotEmpty
-                          ? series.overview
-                          : 'Brak opisu.',
+                      overview.isNotEmpty ? overview : 'Brak opisu.',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
@@ -641,15 +744,6 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
         ),
       ),
-    );
-  }
-
-  Widget _placeholder() {
-    return Container(
-      width: 52,
-      height: 78,
-      color: Colors.blueGrey.shade800,
-      child: const Icon(Icons.tv, color: Colors.white54),
     );
   }
 }

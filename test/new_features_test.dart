@@ -162,6 +162,11 @@ void main() {
       ]);
       addTearDown(storage.dispose);
 
+      tester.view.physicalSize = const Size(900, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       await tester.pumpWidget(
         _wrap(
           StatsScreen(

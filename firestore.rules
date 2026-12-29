@@ -30,6 +30,24 @@ service cloud.firestore {
           (!('episodeRuntimes' in data) || data.episodeRuntimes is map);
     }
 
+    function isValidWatchedMovie(data) {
+      return data.movieId is int &&
+          data.movieId > 0 &&
+          data.title is string &&
+          data.title.size() >= 1 &&
+          data.title.size() <= 300 &&
+          data.status is string &&
+          (data.status == 'plan_to_watch' || data.status == 'watched') &&
+          (!('userRating' in data) ||
+              data.userRating == null ||
+              (data.userRating is int &&
+                  data.userRating >= 1 &&
+                  data.userRating <= 10)) &&
+          (!('runtime' in data) ||
+              data.runtime == null ||
+              (data.runtime is int && data.runtime > 0));
+    }
+
     function isValidEpisodeComment(data) {
       return data.keys().hasAll([
             'episodeKey',
@@ -85,6 +103,13 @@ service cloud.firestore {
       allow read: if isOwner(uid);
       allow create, update: if isOwner(uid) &&
           isValidWatchedSeries(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    match /users/{uid}/movies/{movieId} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) &&
+          isValidWatchedMovie(request.resource.data);
       allow delete: if isOwner(uid);
     }
 

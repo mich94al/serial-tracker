@@ -9,35 +9,66 @@ import '../firebase_options.dart';
 import '../models/series.dart';
 import 'tmdb_service.dart';
 
-/// Przechowuje postęp oglądania w Cloud Firestore (`users/{uid}/watched/{seriesId}`)
-/// dla zalogowanego użytkownika oraz lokalnie (SharedPreferences) jako fallback.
+/// Przechowuje postęp oglądania seriali (`users/{uid}/watched/{seriesId}`)
+/// oraz filmów (`users/{uid}/movies/{movieId}`) w Cloud Firestore
+/// i lokalnie (SharedPreferences) z pełnym wsparciem trybu offline.
 class WatchStorage extends ChangeNotifier {
   static const String _storageKey = 'watched_series_v1';
+  static const String _moviesStorageKey = 'watched_movies_v1';
+
   final Map<int, WatchedSeries> _items = {};
+  final Map<int, WatchedMovie> _movies = {};
   bool _loaded = false;
+  bool _firestorePersistenceConfigured = false;
   StreamSubscription<User?>? _authSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _firestoreSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _moviesFirestoreSub;
 
   bool get isLoaded => _loaded;
   bool get isFirebaseReady => Firebase.apps.isNotEmpty;
   User? get currentUser =>
       isFirebaseReady ? FirebaseAuth.instance.currentUser : null;
 
-  FirebaseFirestore get _db => FirebaseFirestore.instanceFor(
-        app: Firebase.app(),
-        databaseId: DefaultFirebaseOptions.firestoreDatabaseId,
-      );
+  FirebaseFirestore get _db {
+    final instance = FirebaseFirestore.instanceFor(
+      app: Firebase.app(),
+      databaseId: DefaultFirebaseOptions.firestoreDatabaseId,
+    );
+    if (!_firestorePersistenceConfigured) {
+      _firestorePersistenceConfigured = true;
+      try {
+        instance.settings = const Settings(persistenceEnabled: true);
+      } catch (_) {
+        // Ustawienia Firestore mogą być już zablokowane po pierwszym użyciu.
+      }
+    }
+    return instance;
+  }
 
   List<WatchedSeries> get allSeries =>
       _items.values.toList()..sort((a, b) => a.title.compareTo(b.title));
 
-  WatchedSeries? getSeries(int seriesId) => _items[seriesId];
+  List<WatchedMovie> get allMovies =>
+      _movies.values.toList()..sort((a, b) => a.title.compareTo(b.title));
 
-  /// Łączny czas oglądania wszystkich seriali (w minutach).
-  int get totalWatchedMinutes => _items.values.fold<int>(
+  WatchedSeries? getSeries(int seriesId) => _items[seriesId];
+  WatchedMovie? getMovie(int movieId) => _movies[movieId];
+
+  /// Łączny czas oglądania seriali (w minutach).
+  int get totalSeriesWatchedMinutes => _items.values.fold<int>(
         0,
         (total, item) => total + item.totalWatchedMinutes,
       );
+
+  /// Łączny czas oglądania filmów (w minutach).
+  int get totalMoviesWatchedMinutes => _movies.values.fold<int>(
+        0,
+        (total, movie) => total + movie.totalWatchedMinutes,
+      );
+
+  /// Łączny czas oglądania seriali i filmów (w minutach).
+  int get totalWatchedMinutes =>
+      totalSeriesWatchedMinutes + totalMoviesWatchedMinutes;
 
   /// Łączna liczba obejrzanych odcinków we wszystkich serialach.
   int get totalWatchedEpisodes => _items.values.fold<int>(
@@ -45,17 +76,21 @@ class WatchStorage extends ChangeNotifier {
         (total, item) => total + item.watchedKeys.length,
       );
 
-  /// Liczba seriali ze statusem Ukończone (lub z obejrzanymi wszystkimi odcinkami).
+  /// Liczba seriali ze statusem Ukończone.
   int get completedSeriesCount => _items.values
       .where((item) => item.effectiveStatus == SeriesStatus.completed)
       .length;
 
-  /// Średnia własna ocena użytkownika ze wszystkich ocenionych seriali.
+  /// Liczba obejrzanych filmów.
+  int get watchedMoviesCount =>
+      _movies.values.where((movie) => movie.isWatched).length;
+
+  /// Średnia własna ocena użytkownika ze wszystkich ocenionych seriali i filmów.
   double? get averageUserRating {
-    final rated = _items.values
-        .map((e) => e.userRating)
-        .whereType<int>()
-        .toList();
+    final rated = <int>[
+      ..._items.values.map((e) => e.userRating).whereType<int>(),
+      ..._movies.values.map((e) => e.userRating).whereType<int>(),
+    ];
     if (rated.isEmpty) return null;
     final sum = rated.fold<int>(0, (a, b) => a + b);
     return sum / rated.length;
@@ -74,12 +109,26 @@ class WatchStorage extends ChangeNotifier {
     return list;
   }
 
+  /// Ranking obejrzanych filmów od najdłuższych.
+  List<WatchedMovie> get moviesByWatchTimeDesc {
+    final list = _movies.values
+        .where((movie) => movie.totalWatchedMinutes > 0)
+        .toList();
+    list.sort((a, b) {
+      final byTime = b.totalWatchedMinutes.compareTo(a.totalWatchedMinutes);
+      if (byTime != 0) return byTime;
+      return a.title.compareTo(b.title);
+    });
+    return list;
+  }
+
   Future<void> load() async {
     await _loadLocal();
     if (isFirebaseReady) {
       _authSub?.cancel();
       _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
         _firestoreSub?.cancel();
+        _moviesFirestoreSub?.cancel();
         if (user != null) {
           _mergeLocalAndSubscribe(user.uid);
         }
@@ -90,9 +139,15 @@ class WatchStorage extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Łączy lokalnie zapisane postępy z chmurą przy pierwszym logowaniu,
-  /// aby nie stracić odcinków oznaczonych przed zalogowaniem.
+  /// Łączy lokalnie zapisane postępy seriali i filmów z chmurą przy pierwszym logowaniu.
   Future<void> _mergeLocalAndSubscribe(String uid) async {
+    await _mergeSeries(uid);
+    await _mergeMovies(uid);
+    _subscribeFirestore(uid);
+    _subscribeMoviesFirestore(uid);
+  }
+
+  Future<void> _mergeSeries(String uid) async {
     final localBackup = Map<int, WatchedSeries>.from(_items);
     final colRef = _db.collection('users').doc(uid).collection('watched');
 
@@ -168,16 +223,70 @@ class WatchStorage extends ChangeNotifier {
               episodeRatings: mergedEpisodeRatings,
               averageEpisodeRuntime: mergedAvgRuntime,
               episodeRuntimes: mergedEpisodeRuntimes,
+              updatedAt: remote.updatedAt ?? local.updatedAt,
             );
             await colRef.doc('${entry.key}').set(merged.toJson());
           }
         }
       }
     } catch (e) {
-      debugPrint('Błąd wstępnej synchronizacji Firestore: $e');
+      debugPrint('Błąd wstępnej synchronizacji seriali Firestore: $e');
     }
+  }
 
-    _subscribeFirestore(uid);
+  Future<void> _mergeMovies(String uid) async {
+    final localBackup = Map<int, WatchedMovie>.from(_movies);
+    final colRef = _db.collection('users').doc(uid).collection('movies');
+
+    try {
+      final snap = await colRef.get();
+      final remoteMap = <int, WatchedMovie>{};
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final movie = WatchedMovie.fromJson({
+          ...data,
+          'movieId': data['movieId'] ?? int.tryParse(doc.id) ?? 0,
+        });
+        if (movie.movieId > 0) {
+          remoteMap[movie.movieId] = movie;
+        }
+      }
+
+      for (final entry in localBackup.entries) {
+        final remote = remoteMap[entry.key];
+        final local = entry.value;
+        if (remote == null) {
+          await colRef.doc('${entry.key}').set(local.toJson());
+        } else {
+          final mergedStatus =
+              (remote.isWatched || local.isWatched)
+                  ? MovieStatus.watched
+                  : MovieStatus.planToWatch;
+          final mergedRating = remote.userRating ?? local.userRating;
+          final mergedRuntime = remote.runtime ?? local.runtime;
+          final mergedProviders =
+              remote.watchProvidersPl ?? local.watchProvidersPl;
+
+          final needsUpdate = mergedStatus != remote.status ||
+              (remote.userRating == null && mergedRating != null) ||
+              (remote.runtime == null && mergedRuntime != null) ||
+              (remote.watchProvidersPl == null && mergedProviders != null);
+
+          if (needsUpdate) {
+            final merged = remote.copyWith(
+              status: mergedStatus,
+              userRating: mergedRating,
+              runtime: mergedRuntime,
+              watchProvidersPl: mergedProviders,
+              updatedAt: remote.updatedAt ?? local.updatedAt,
+            );
+            await colRef.doc('${entry.key}').set(merged.toJson());
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Błąd wstępnej synchronizacji filmów Firestore: $e');
+    }
   }
 
   void _subscribeFirestore(String uid) {
@@ -204,7 +313,36 @@ class WatchStorage extends ChangeNotifier {
         notifyListeners();
       },
       onError: (Object error) {
-        debugPrint('Błąd nasłuchu Firestore: $error');
+        debugPrint('Błąd nasłuchu seriali Firestore: $error');
+      },
+    );
+  }
+
+  void _subscribeMoviesFirestore(String uid) {
+    _moviesFirestoreSub?.cancel();
+    _moviesFirestoreSub = _db
+        .collection('users')
+        .doc(uid)
+        .collection('movies')
+        .snapshots()
+        .listen(
+      (snapshot) {
+        _movies.clear();
+        for (final doc in snapshot.docs) {
+          final data = doc.data();
+          final movie = WatchedMovie.fromJson({
+            ...data,
+            'movieId': data['movieId'] ?? int.tryParse(doc.id) ?? 0,
+          });
+          if (movie.movieId > 0) {
+            _movies[movie.movieId] = movie;
+          }
+        }
+        _saveLocalMovies();
+        notifyListeners();
+      },
+      onError: (Object error) {
+        debugPrint('Błąd nasłuchu filmów Firestore: $error');
       },
     );
   }
@@ -222,12 +360,30 @@ class WatchStorage extends ChangeNotifier {
         _items[item.seriesId] = item;
       }
     }
+
+    final rawMovies = prefs.getString(_moviesStorageKey);
+    if (rawMovies != null && rawMovies.isNotEmpty) {
+      final decodedMovies = jsonDecode(rawMovies) as List<dynamic>;
+      _movies.clear();
+      for (final entry in decodedMovies) {
+        final movie = WatchedMovie.fromJson(
+          Map<String, dynamic>.from(entry as Map),
+        );
+        _movies[movie.movieId] = movie;
+      }
+    }
   }
 
   Future<void> _saveLocal() async {
     final prefs = await SharedPreferences.getInstance();
     final encoded = jsonEncode(_items.values.map((e) => e.toJson()).toList());
     await prefs.setString(_storageKey, encoded);
+  }
+
+  Future<void> _saveLocalMovies() async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode(_movies.values.map((e) => e.toJson()).toList());
+    await prefs.setString(_moviesStorageKey, encoded);
   }
 
   Future<void> _syncSeries(int seriesId) async {
@@ -251,9 +407,36 @@ class WatchStorage extends ChangeNotifier {
         await ref.set(item.toJson());
       }
     } catch (e) {
-      debugPrint('Błąd zapisu do Firestore: $e');
+      debugPrint('Błąd zapisu serialu do Firestore: $e');
     }
   }
+
+  Future<void> _syncMovie(int movieId) async {
+    await _saveLocalMovies();
+    notifyListeners();
+
+    final user = currentUser;
+    if (user == null) return;
+
+    final ref = _db
+        .collection('users')
+        .doc(user.uid)
+        .collection('movies')
+        .doc('$movieId');
+
+    try {
+      final movie = _movies[movieId];
+      if (movie == null) {
+        await ref.delete();
+      } else {
+        await ref.set(movie.toJson());
+      }
+    } catch (e) {
+      debugPrint('Błąd zapisu filmu do Firestore: $e');
+    }
+  }
+
+  String _nowIso() => DateTime.now().toUtc().toIso8601String();
 
   WatchedSeries _buildUpdatedItem(
     TvSeries series, {
@@ -267,6 +450,7 @@ class WatchStorage extends ChangeNotifier {
     bool clearUserRating = false,
     Map<String, int>? episodeRatings,
     Map<String, int>? episodeRuntimes,
+    bool touchUpdatedAt = true,
   }) {
     final counts = series.seasonEpisodeCounts.isNotEmpty
         ? series.seasonEpisodeCounts
@@ -296,8 +480,13 @@ class WatchStorage extends ChangeNotifier {
           series.averageEpisodeRuntime ?? existing?.averageEpisodeRuntime,
       episodeRuntimes:
           episodeRuntimes ?? existing?.episodeRuntimes ?? const {},
+      updatedAt: touchUpdatedAt ? _nowIso() : existing?.updatedAt,
     );
   }
+
+  // ===========================================================================
+  // SERIALE
+  // ===========================================================================
 
   Future<void> addToList(
     TvSeries series, {
@@ -305,7 +494,7 @@ class WatchStorage extends ChangeNotifier {
     WatchProvidersPl? watchProvidersPl,
   }) async {
     final existing = _items[series.id];
-    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final nowIso = _nowIso();
 
     _items[series.id] = _buildUpdatedItem(
       series,
@@ -328,8 +517,8 @@ class WatchStorage extends ChangeNotifier {
     final existing = _items[seriesId];
     if (existing == null) return;
     _items[seriesId] = status == null
-        ? existing.copyWith(clearManualStatus: true)
-        : existing.copyWith(manualStatus: status);
+        ? existing.copyWith(clearManualStatus: true, updatedAt: _nowIso())
+        : existing.copyWith(manualStatus: status, updatedAt: _nowIso());
     await _syncSeries(seriesId);
   }
 
@@ -352,7 +541,7 @@ class WatchStorage extends ChangeNotifier {
       throw ArgumentError.value(rating, 'rating', 'Ocena musi być w skali 1–10');
     }
     final existing = _items[series.id];
-    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final nowIso = _nowIso();
     _items[series.id] = _buildUpdatedItem(
       series,
       existing: existing,
@@ -428,7 +617,7 @@ class WatchStorage extends ChangeNotifier {
     if (existing == null) return;
     if (details == null && watchProvidersPl == null) return;
 
-    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final nowIso = _nowIso();
     _items[seriesId] = existing.copyWith(
       title: details?.title ?? existing.title,
       posterPath: details?.posterPath ?? existing.posterPath,
@@ -479,12 +668,20 @@ class WatchStorage extends ChangeNotifier {
   }
 
   Future<void> refreshAllMetadataFromTmdb(TmdbService tmdb) async {
-    final ids = _items.keys.toList();
-    for (final seriesId in ids) {
+    final seriesIds = _items.keys.toList();
+    for (final seriesId in seriesIds) {
       try {
         await refreshSeriesFromTmdb(seriesId, tmdb);
       } catch (e) {
         debugPrint('Błąd odświeżania metadanych serialu $seriesId: $e');
+      }
+    }
+    final movieIds = _movies.keys.toList();
+    for (final movieId in movieIds) {
+      try {
+        await refreshMovieFromTmdb(movieId, tmdb);
+      } catch (e) {
+        debugPrint('Błąd odświeżania metadanych filmu $movieId: $e');
       }
     }
   }
@@ -542,7 +739,6 @@ class WatchStorage extends ChangeNotifier {
     await _syncSeries(series.id);
   }
 
-  /// Oblicza klucze wszystkich odcinków od S01E01 do [targetSeason]/[targetEpisode] włącznie.
   Set<String> computeKeysUpToEpisode(
     TvSeries series,
     int targetSeason,
@@ -569,7 +765,6 @@ class WatchStorage extends ChangeNotifier {
         result.add('${s}_$ep');
       }
     }
-    // Na wypadek gdyby targetSeason nie było w counts:
     if (!sortedSeasons.contains(targetSeason)) {
       for (var ep = 1; ep <= targetEpisode; ep++) {
         result.add('${targetSeason}_$ep');
@@ -578,8 +773,6 @@ class WatchStorage extends ChangeNotifier {
     return result;
   }
 
-  /// Oznacza wszystkie odcinki od S01E01 do [targetSeason]/[targetEpisode] włącznie.
-  /// Zwraca liczbę nowo oznaczonych odcinków.
   Future<int> markUpToEpisode(
     TvSeries series,
     int targetSeason,
@@ -602,7 +795,7 @@ class WatchStorage extends ChangeNotifier {
       }
     }
 
-    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final nowIso = _nowIso();
     _items[series.id] = _buildUpdatedItem(
       series,
       existing: existing,
@@ -616,19 +809,19 @@ class WatchStorage extends ChangeNotifier {
     return keys.length - beforeCount;
   }
 
-  /// Cofa oznaczenie pojedynczego odcinka (używane m.in. przez akcję „Cofnij” przy `+1`).
   Future<void> unmarkEpisode(int seriesId, String episodeKey) async {
     final existing = _items[seriesId];
     if (existing == null || !existing.watchedKeys.contains(episodeKey)) return;
 
     final updatedKeys = Set<String>.from(existing.watchedKeys)
       ..remove(episodeKey);
-    _items[seriesId] = existing.copyWith(watchedKeys: updatedKeys);
+    _items[seriesId] = existing.copyWith(
+      watchedKeys: updatedKeys,
+      updatedAt: _nowIso(),
+    );
     await _syncSeries(seriesId);
   }
 
-  /// Szybko oznacza kolejny nieobejrzany odcinek dla serialu z „Mojej listy”.
-  /// Zwraca kod i klucz odcinka (np. `S01E04`, `1_4`) lub `null`, jeśli wszystkie są obejrzane.
   Future<({String code, String key})?> markNextEpisodeWatchedWithKey(
     int seriesId,
     TmdbService tmdb,
@@ -663,13 +856,14 @@ class WatchStorage extends ChangeNotifier {
 
     final key = '${next.season}_${next.episode}';
     final updatedKeys = Set<String>.from(item.watchedKeys)..add(key);
-    _items[seriesId] = item.copyWith(watchedKeys: updatedKeys);
+    _items[seriesId] = item.copyWith(
+      watchedKeys: updatedKeys,
+      updatedAt: _nowIso(),
+    );
     await _syncSeries(seriesId);
     return (code: Episode.formatCode(next.season, next.episode), key: key);
   }
 
-  /// Szybko oznacza kolejny nieobejrzany odcinek dla serialu z „Mojej listy”.
-  /// Zwraca kod oznaczonego odcinka (np. `S01E04`) lub `null`, jeśli wszystkie są obejrzane.
   Future<String?> markNextEpisodeWatched(
     int seriesId,
     TmdbService tmdb,
@@ -678,10 +872,129 @@ class WatchStorage extends ChangeNotifier {
     return result?.code;
   }
 
+  // ===========================================================================
+  // FILMY
+  // ===========================================================================
+
+  Future<void> addMovieToList(
+    Movie movie, {
+    MovieStatus status = MovieStatus.planToWatch,
+    WatchProvidersPl? watchProvidersPl,
+  }) async {
+    final existing = _movies[movie.id];
+    final nowIso = _nowIso();
+
+    _movies[movie.id] = WatchedMovie(
+      movieId: movie.id,
+      title: movie.title,
+      posterPath: movie.posterPath ?? existing?.posterPath,
+      releaseDate: movie.releaseDate ?? existing?.releaseDate,
+      runtime: movie.runtime ?? existing?.runtime,
+      status: status,
+      userRating: existing?.userRating,
+      watchProvidersPl: watchProvidersPl ?? existing?.watchProvidersPl,
+      providersUpdatedAt:
+          watchProvidersPl != null ? nowIso : existing?.providersUpdatedAt,
+      updatedAt: nowIso,
+    );
+    await _syncMovie(movie.id);
+  }
+
+  Future<void> setMovieStatus(int movieId, MovieStatus status) async {
+    final existing = _movies[movieId];
+    if (existing == null) return;
+    _movies[movieId] = existing.copyWith(
+      status: status,
+      updatedAt: _nowIso(),
+    );
+    await _syncMovie(movieId);
+  }
+
+  Future<void> setMovieRating(
+    Movie movie,
+    int? rating, {
+    WatchProvidersPl? watchProvidersPl,
+  }) async {
+    if (rating != null && (rating < 1 || rating > 10)) {
+      throw ArgumentError.value(rating, 'rating', 'Ocena musi być w skali 1–10');
+    }
+    final existing = _movies[movie.id];
+    final nowIso = _nowIso();
+
+    _movies[movie.id] = WatchedMovie(
+      movieId: movie.id,
+      title: movie.title,
+      posterPath: movie.posterPath ?? existing?.posterPath,
+      releaseDate: movie.releaseDate ?? existing?.releaseDate,
+      runtime: movie.runtime ?? existing?.runtime,
+      status: existing?.status ?? MovieStatus.watched,
+      userRating: rating,
+      watchProvidersPl: watchProvidersPl ?? existing?.watchProvidersPl,
+      providersUpdatedAt:
+          watchProvidersPl != null ? nowIso : existing?.providersUpdatedAt,
+      updatedAt: nowIso,
+    );
+    await _syncMovie(movie.id);
+  }
+
+  Future<void> removeMovieFromList(int movieId) async {
+    if (!_movies.containsKey(movieId)) return;
+    _movies.remove(movieId);
+    await _syncMovie(movieId);
+  }
+
+  Future<void> updateMovieMetadata(
+    int movieId, {
+    Movie? details,
+    WatchProvidersPl? watchProvidersPl,
+  }) async {
+    final existing = _movies[movieId];
+    if (existing == null) return;
+    if (details == null && watchProvidersPl == null) return;
+
+    final nowIso = _nowIso();
+    _movies[movieId] = existing.copyWith(
+      title: details?.title ?? existing.title,
+      posterPath: details?.posterPath ?? existing.posterPath,
+      releaseDate: details?.releaseDate ?? existing.releaseDate,
+      runtime: details?.runtime ?? existing.runtime,
+      watchProvidersPl: watchProvidersPl ?? existing.watchProvidersPl,
+      providersUpdatedAt:
+          watchProvidersPl != null ? nowIso : existing.providersUpdatedAt,
+    );
+    await _syncMovie(movieId);
+  }
+
+  Future<void> refreshMovieFromTmdb(int movieId, TmdbService tmdb) async {
+    if (!_movies.containsKey(movieId)) return;
+
+    Movie? details;
+    WatchProvidersPl? providers;
+    try {
+      details = await tmdb.getMovieDetails(movieId);
+    } catch (e) {
+      debugPrint('Błąd odświeżania szczegółów filmu $movieId: $e');
+    }
+    try {
+      providers = await tmdb.getMovieWatchProvidersPl(movieId);
+    } catch (e) {
+      debugPrint('Błąd odświeżania platform VOD filmu $movieId: $e');
+    }
+
+    if (details != null || providers != null) {
+      await updateMovieMetadata(
+        movieId,
+        details: details,
+        watchProvidersPl: providers,
+      );
+    }
+  }
+
   @override
   void dispose() {
     _authSub?.cancel();
     _firestoreSub?.cancel();
+    _moviesFirestoreSub?.cancel();
     super.dispose();
   }
 }

@@ -327,6 +327,11 @@ void main() {
     ]);
     final tmdb = TmdbService(apiKeyOverride: '');
 
+    tester.view.physicalSize = const Size(900, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     await tester.pumpWidget(_buildTestApp(storage: storage, tmdb: tmdb));
     await tester.pumpAndSettle();
 

@@ -666,6 +666,7 @@ class WatchedSeries {
   final Map<String, int> episodeRatings;
   final int? averageEpisodeRuntime;
   final Map<String, int> episodeRuntimes;
+  final String? updatedAt;
 
   const WatchedSeries({
     required this.seriesId,
@@ -684,7 +685,11 @@ class WatchedSeries {
     this.episodeRatings = const {},
     this.averageEpisodeRuntime,
     this.episodeRuntimes = const {},
+    this.updatedAt,
   });
+
+  DateTime? get parsedUpdatedAt =>
+      updatedAt != null ? DateTime.tryParse(updatedAt!) : null;
 
   String? get posterUrl =>
       posterPath != null && posterPath!.isNotEmpty
@@ -772,6 +777,7 @@ class WatchedSeries {
     Map<String, int>? episodeRatings,
     int? averageEpisodeRuntime,
     Map<String, int>? episodeRuntimes,
+    String? updatedAt,
   }) {
     return WatchedSeries(
       seriesId: seriesId,
@@ -794,6 +800,7 @@ class WatchedSeries {
       averageEpisodeRuntime:
           averageEpisodeRuntime ?? this.averageEpisodeRuntime,
       episodeRuntimes: episodeRuntimes ?? this.episodeRuntimes,
+      updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 
@@ -817,6 +824,7 @@ class WatchedSeries {
         'episodeRatings': episodeRatings,
         'averageEpisodeRuntime': averageEpisodeRuntime,
         'episodeRuntimes': episodeRuntimes,
+        'updatedAt': updatedAt,
       };
 
   static Map<String, int> _parseIntMap(
@@ -898,6 +906,253 @@ class WatchedSeries {
         json['episodeRuntimes'],
         minValue: 1,
       ),
+      updatedAt: json['updatedAt'] as String?,
+    );
+  }
+}
+
+enum MediaType {
+  tv,
+  movie;
+
+  String get singularPl => switch (this) {
+        MediaType.tv => 'Serial',
+        MediaType.movie => 'Film',
+      };
+
+  String get pluralPl => switch (this) {
+        MediaType.tv => 'Seriale',
+        MediaType.movie => 'Filmy',
+      };
+
+  String get storageKey => switch (this) {
+        MediaType.tv => 'tv',
+        MediaType.movie => 'movie',
+      };
+}
+
+enum MovieStatus {
+  planToWatch,
+  watched;
+
+  String get labelPl => switch (this) {
+        MovieStatus.planToWatch => 'Do obejrzenia',
+        MovieStatus.watched => 'Obejrzane',
+      };
+
+  String get storageKey => switch (this) {
+        MovieStatus.planToWatch => 'plan_to_watch',
+        MovieStatus.watched => 'watched',
+      };
+
+  static MovieStatus fromStorageKey(String? value) {
+    if (value == 'watched') return MovieStatus.watched;
+    return MovieStatus.planToWatch;
+  }
+}
+
+enum MyListSortOption {
+  recent,
+  ratingDesc,
+  nextAirDate,
+  completionDesc,
+  alphabetical;
+
+  String get labelPl => switch (this) {
+        MyListSortOption.recent => 'Ostatnio zmienione',
+        MyListSortOption.ratingDesc => 'Moja ocena (malejąco)',
+        MyListSortOption.nextAirDate => 'Najbliższa premiera',
+        MyListSortOption.completionDesc => '% ukończenia',
+        MyListSortOption.alphabetical => 'Alfabetycznie (A–Z)',
+      };
+
+  String get storageKey => switch (this) {
+        MyListSortOption.recent => 'recent',
+        MyListSortOption.ratingDesc => 'rating_desc',
+        MyListSortOption.nextAirDate => 'next_air_date',
+        MyListSortOption.completionDesc => 'completion_desc',
+        MyListSortOption.alphabetical => 'alphabetical',
+      };
+
+  static MyListSortOption fromStorageKey(String? value) {
+    for (final option in MyListSortOption.values) {
+      if (option.storageKey == value) return option;
+    }
+    return MyListSortOption.alphabetical;
+  }
+}
+
+class Movie {
+  final int id;
+  final String title;
+  final String overview;
+  final String? posterPath;
+  final String? releaseDate;
+  final double voteAverage;
+  final int? runtime;
+  final String? status;
+  final List<int> genreIds;
+  final List<TvGenre> genres;
+
+  const Movie({
+    required this.id,
+    required this.title,
+    required this.overview,
+    this.posterPath,
+    this.releaseDate,
+    this.voteAverage = 0,
+    this.runtime,
+    this.status,
+    this.genreIds = const [],
+    this.genres = const [],
+  });
+
+  String? get posterUrl => posterPath != null && posterPath!.isNotEmpty
+      ? 'https://image.tmdb.org/t/p/w500$posterPath'
+      : null;
+
+  String? get releaseYear {
+    final raw = releaseDate?.trim();
+    if (raw == null || raw.length < 4) return null;
+    return raw.substring(0, 4);
+  }
+
+  factory Movie.fromTmdbJson(Map<String, dynamic> json) {
+    final rawGenres = json['genres'];
+    final parsedGenres = rawGenres is List
+        ? rawGenres
+            .whereType<Map>()
+            .map((g) => TvGenre.fromTmdbJson(Map<String, dynamic>.from(g)))
+            .toList()
+        : const <TvGenre>[];
+
+    final rawGenreIds = json['genre_ids'];
+    final parsedGenreIds = rawGenreIds is List
+        ? rawGenreIds.whereType<num>().map((e) => e.toInt()).toList()
+        : parsedGenres.map((g) => g.id).toList();
+
+    final rawRuntime = (json['runtime'] as num?)?.toInt();
+
+    return Movie(
+      id: (json['id'] as num).toInt(),
+      title: (json['title'] ?? json['original_title'] ?? 'Bez tytułu') as String,
+      overview: (json['overview'] ?? '') as String,
+      posterPath: json['poster_path'] as String?,
+      releaseDate: json['release_date'] as String?,
+      voteAverage: ((json['vote_average'] as num?) ?? 0).toDouble(),
+      runtime: rawRuntime != null && rawRuntime > 0 ? rawRuntime : null,
+      status: json['status'] as String?,
+      genreIds: parsedGenreIds,
+      genres: parsedGenres,
+    );
+  }
+}
+
+class WatchedMovie {
+  static const int defaultFallbackRuntimeMinutes = 110;
+
+  final int movieId;
+  final String title;
+  final String? posterPath;
+  final String? releaseDate;
+  final int? runtime;
+  final MovieStatus status;
+  final int? userRating;
+  final WatchProvidersPl? watchProvidersPl;
+  final String? providersUpdatedAt;
+  final String? updatedAt;
+
+  const WatchedMovie({
+    required this.movieId,
+    required this.title,
+    this.posterPath,
+    this.releaseDate,
+    this.runtime,
+    this.status = MovieStatus.planToWatch,
+    this.userRating,
+    this.watchProvidersPl,
+    this.providersUpdatedAt,
+    this.updatedAt,
+  });
+
+  String? get posterUrl => posterPath != null && posterPath!.isNotEmpty
+      ? 'https://image.tmdb.org/t/p/w500$posterPath'
+      : null;
+
+  bool get isWatched => status == MovieStatus.watched;
+
+  int get effectiveRuntimeMinutes =>
+      (runtime != null && runtime! > 0) ? runtime! : defaultFallbackRuntimeMinutes;
+
+  int get totalWatchedMinutes => isWatched ? effectiveRuntimeMinutes : 0;
+
+  DateTime? get parsedUpdatedAt =>
+      updatedAt != null ? DateTime.tryParse(updatedAt!) : null;
+
+  WatchedMovie copyWith({
+    String? title,
+    String? posterPath,
+    String? releaseDate,
+    int? runtime,
+    MovieStatus? status,
+    int? userRating,
+    bool clearUserRating = false,
+    WatchProvidersPl? watchProvidersPl,
+    String? providersUpdatedAt,
+    String? updatedAt,
+  }) {
+    return WatchedMovie(
+      movieId: movieId,
+      title: title ?? this.title,
+      posterPath: posterPath ?? this.posterPath,
+      releaseDate: releaseDate ?? this.releaseDate,
+      runtime: runtime ?? this.runtime,
+      status: status ?? this.status,
+      userRating: clearUserRating ? null : (userRating ?? this.userRating),
+      watchProvidersPl: watchProvidersPl ?? this.watchProvidersPl,
+      providersUpdatedAt: providersUpdatedAt ?? this.providersUpdatedAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'movieId': movieId,
+        'title': title,
+        'posterPath': posterPath,
+        'releaseDate': releaseDate,
+        'runtime': runtime,
+        'status': status.storageKey,
+        'userRating': userRating,
+        'watchProvidersPl': watchProvidersPl?.toJson(),
+        'providersUpdatedAt': providersUpdatedAt,
+        'updatedAt': updatedAt,
+      };
+
+  factory WatchedMovie.fromJson(Map<String, dynamic> json) {
+    final rawProviders = json['watchProvidersPl'];
+    final parsedProviders = rawProviders is Map
+        ? WatchProvidersPl.fromJson(Map<String, dynamic>.from(rawProviders))
+        : null;
+
+    final rawRating = (json['userRating'] as num?)?.toInt();
+    final parsedRating =
+        rawRating != null && rawRating >= 1 && rawRating <= 10
+            ? rawRating
+            : null;
+
+    final rawRuntime = (json['runtime'] as num?)?.toInt();
+
+    return WatchedMovie(
+      movieId: (json['movieId'] as num).toInt(),
+      title: (json['title'] ?? 'Bez tytułu') as String,
+      posterPath: json['posterPath'] as String?,
+      releaseDate: json['releaseDate'] as String?,
+      runtime: rawRuntime != null && rawRuntime > 0 ? rawRuntime : null,
+      status: MovieStatus.fromStorageKey(json['status'] as String?),
+      userRating: parsedRating,
+      watchProvidersPl: parsedProviders,
+      providersUpdatedAt: json['providersUpdatedAt'] as String?,
+      updatedAt: json['updatedAt'] as String?,
     );
   }
 }

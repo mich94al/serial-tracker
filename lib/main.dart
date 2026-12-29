@@ -4,10 +4,13 @@ import 'firebase_options.dart';
 import 'screens/calendar_screen.dart';
 import 'screens/my_list_screen.dart';
 import 'screens/search_screen.dart';
+import 'screens/settings_sheet.dart';
 import 'screens/stats_screen.dart';
 import 'services/auth_service.dart';
 import 'services/episode_comments_service.dart';
+import 'services/home_widget_service.dart';
 import 'services/notification_service.dart';
+import 'services/theme_settings.dart';
 import 'services/tmdb_service.dart';
 import 'services/watch_storage.dart';
 
@@ -36,12 +39,16 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
   final AuthService _auth = AuthService();
   final NotificationService _notifications = NotificationService();
   final EpisodeCommentsService _comments = EpisodeCommentsService();
+  final ThemeSettings _themeSettings = ThemeSettings();
+  final HomeWidgetService _homeWidget = HomeWidgetService();
 
   @override
   void initState() {
     super.initState();
+    _themeSettings.load();
     _storage.addListener(_onStorageChanged);
     _storage.load();
+    _homeWidget.init();
     _notifications.init().then((_) {
       if (_storage.isLoaded) {
         _notifications.syncNotifications(_storage.allSeries);
@@ -52,12 +59,14 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
   void _onStorageChanged() {
     if (_storage.isLoaded) {
       _notifications.syncNotifications(_storage.allSeries);
+      HomeWidgetService.syncWidget(_storage.allSeries);
     }
   }
 
   @override
   void dispose() {
     _storage.removeListener(_onStorageChanged);
+    _themeSettings.dispose();
     _comments.dispose();
     _notifications.dispose();
     _storage.dispose();
@@ -66,23 +75,25 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Serial Tracker',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.indigo,
-          brightness: Brightness.dark,
-        ),
-      ),
-      home: HomeShell(
-        tmdb: _tmdb,
-        storage: _storage,
-        auth: _auth,
-        notifications: _notifications,
-        commentsService: _comments,
-      ),
+    return AnimatedBuilder(
+      animation: _themeSettings,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'Serial Tracker',
+          debugShowCheckedModeBanner: false,
+          themeMode: _themeSettings.themeMode,
+          theme: _themeSettings.buildLightTheme(),
+          darkTheme: _themeSettings.buildDarkTheme(),
+          home: HomeShell(
+            tmdb: _tmdb,
+            storage: _storage,
+            auth: _auth,
+            notifications: _notifications,
+            commentsService: _comments,
+            themeSettings: _themeSettings,
+          ),
+        );
+      },
     );
   }
 }
@@ -93,6 +104,7 @@ class HomeShell extends StatefulWidget {
   final AuthService auth;
   final NotificationService notifications;
   final EpisodeCommentsService commentsService;
+  final ThemeSettings? themeSettings;
 
   const HomeShell({
     super.key,
@@ -101,6 +113,7 @@ class HomeShell extends StatefulWidget {
     required this.auth,
     required this.notifications,
     required this.commentsService,
+    this.themeSettings,
   });
 
   @override
@@ -141,7 +154,9 @@ class _HomeShellState extends State<HomeShell> {
     await widget.auth.signOut();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Wylogowano. Dane pozostają zapisane lokalnie.')),
+      const SnackBar(
+        content: Text('Wylogowano. Dane pozostają zapisane lokalnie.'),
+      ),
     );
   }
 
@@ -156,6 +171,18 @@ class _HomeShellState extends State<HomeShell> {
           appBar: AppBar(
             title: Text(titles[_currentIndex]),
             actions: [
+              if (widget.themeSettings != null)
+                IconButton(
+                  tooltip: 'Ustawienia wyglądu i cache',
+                  icon: const Icon(Icons.settings_outlined),
+                  onPressed: () {
+                    showAppSettingsSheet(
+                      context,
+                      themeSettings: widget.themeSettings!,
+                      tmdb: widget.tmdb,
+                    );
+                  },
+                ),
               if (_signingIn)
                 const Padding(
                   padding: EdgeInsets.symmetric(horizontal: 16),
@@ -200,7 +227,10 @@ class _HomeShellState extends State<HomeShell> {
                           const SizedBox(height: 4),
                           const Text(
                             'Synchronizacja Firebase aktywna',
-                            style: TextStyle(fontSize: 11, color: Colors.greenAccent),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.greenAccent,
+                            ),
                           ),
                         ],
                       ),
@@ -236,31 +266,77 @@ class _HomeShellState extends State<HomeShell> {
                 ),
             ],
           ),
-          body: IndexedStack(
-            index: _currentIndex,
+          body: Column(
             children: [
-              MyListScreen(
-                tmdb: widget.tmdb,
-                storage: widget.storage,
-                commentsService: widget.commentsService,
-                onGoToSearch: () => setState(() => _currentIndex = 1),
+              ValueListenableBuilder<bool>(
+                valueListenable: widget.tmdb.cache.isUsingOfflineCache,
+                builder: (context, isOffline, _) {
+                  if (!isOffline) return const SizedBox.shrink();
+                  final scheme = Theme.of(context).colorScheme;
+                  return Material(
+                    color: scheme.tertiaryContainer,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.cloud_off,
+                            size: 16,
+                            color: scheme.onTertiaryContainer,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Tryb offline — wyświetlane dane pochodzą z pamięci podręcznej.',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(
+                                    color: scheme.onTertiaryContainer,
+                                  ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
               ),
-              SearchScreen(
-                tmdb: widget.tmdb,
-                storage: widget.storage,
-                commentsService: widget.commentsService,
-              ),
-              CalendarScreen(
-                tmdb: widget.tmdb,
-                storage: widget.storage,
-                notifications: widget.notifications,
-                onGoToSearch: () => setState(() => _currentIndex = 1),
-              ),
-              StatsScreen(
-                tmdb: widget.tmdb,
-                storage: widget.storage,
-                commentsService: widget.commentsService,
-                onGoToSearch: () => setState(() => _currentIndex = 1),
+              Expanded(
+                child: IndexedStack(
+                  index: _currentIndex,
+                  children: [
+                    MyListScreen(
+                      tmdb: widget.tmdb,
+                      storage: widget.storage,
+                      commentsService: widget.commentsService,
+                      themeSettings: widget.themeSettings,
+                      onGoToSearch: () => setState(() => _currentIndex = 1),
+                    ),
+                    SearchScreen(
+                      tmdb: widget.tmdb,
+                      storage: widget.storage,
+                      commentsService: widget.commentsService,
+                      themeSettings: widget.themeSettings,
+                    ),
+                    CalendarScreen(
+                      tmdb: widget.tmdb,
+                      storage: widget.storage,
+                      notifications: widget.notifications,
+                      onGoToSearch: () => setState(() => _currentIndex = 1),
+                    ),
+                    StatsScreen(
+                      tmdb: widget.tmdb,
+                      storage: widget.storage,
+                      commentsService: widget.commentsService,
+                      themeSettings: widget.themeSettings,
+                      onGoToSearch: () => setState(() => _currentIndex = 1),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),

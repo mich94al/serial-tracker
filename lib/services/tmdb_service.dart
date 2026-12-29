@@ -1,16 +1,23 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/series.dart';
+import 'tmdb_cache.dart';
 
 class TmdbService {
   static const String _baseUrl = 'https://api.themoviedb.org/3';
   static const String _defaultApiKey = String.fromEnvironment('TMDB_API_KEY');
 
-  final http.Client? _client;
+  final http.Client? _httpClient;
   final String _apiKey;
+  final TmdbCache cache;
 
-  TmdbService({this._client, String? apiKeyOverride})
-      : _apiKey = apiKeyOverride ?? _defaultApiKey;
+  TmdbService({
+    http.Client? client,
+    String? apiKeyOverride,
+    TmdbCache? cache,
+  })  : _httpClient = client,
+        _apiKey = apiKeyOverride ?? _defaultApiKey,
+        cache = cache ?? TmdbCache();
 
   bool get hasApiKey => _apiKey.trim().isNotEmpty;
 
@@ -66,29 +73,62 @@ class TmdbService {
   ];
 
   Future<http.Response> _get(Uri uri) {
-    final client = _client;
+    final client = _httpClient;
     if (client != null) {
       return client.get(uri);
     }
     return http.get(uri);
   }
 
+  String _buildCacheKey(String path, Map<String, String> queryParameters) {
+    final sortedKeys = queryParameters.keys.toList()..sort();
+    final queryPart = sortedKeys.map((k) => '$k=${queryParameters[k]}').join('&');
+    return '$path?$queryPart';
+  }
+
   Future<Map<String, dynamic>> _getJson(
     String path, {
     Map<String, String> queryParameters = const {},
     String errorPrefix = 'Błąd TMDB',
+    Duration? cacheTtl = const Duration(hours: 6),
+    bool forceRefresh = false,
   }) async {
+    final cacheKey = _buildCacheKey(path, queryParameters);
+    if (cacheTtl != null && !forceRefresh && _httpClient == null) {
+      final cached = await cache.get(cacheKey, ttl: cacheTtl);
+      if (cached != null) {
+        return cached;
+      }
+    }
+
     final uri = Uri.parse('$_baseUrl$path').replace(
       queryParameters: {
         'api_key': _apiKey,
         ...queryParameters,
       },
     );
-    final response = await _get(uri);
-    if (response.statusCode != 200) {
-      throw Exception('$errorPrefix (${response.statusCode})');
+
+    try {
+      final response = await _get(uri);
+      if (response.statusCode != 200) {
+        throw Exception('$errorPrefix (${response.statusCode})');
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (cacheTtl != null) {
+        await cache.put(cacheKey, data);
+      }
+      cache.markOnline();
+      return data;
+    } catch (e) {
+      if (cacheTtl != null) {
+        final stale = await cache.get(cacheKey, allowExpired: true);
+        if (stale != null) {
+          cache.markOfflineFallback();
+          return stale;
+        }
+      }
+      rethrow;
     }
-    return jsonDecode(response.body) as Map<String, dynamic>;
   }
 
   Future<List<TvSeries>> searchSeries(String query) async {
@@ -848,4 +888,470 @@ class TmdbService {
           ],
         ),
       ];
+
+  // ===========================================================================
+  // FILMY (TMDB /movie/*)
+  // ===========================================================================
+
+  Future<List<Movie>> searchMovies(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+
+    if (!hasApiKey) {
+      return _demoMovies
+          .where((m) => m.title.toLowerCase().contains(trimmed.toLowerCase()))
+          .toList();
+    }
+
+    final data = await _getJson(
+      '/search/movie',
+      queryParameters: {'language': 'pl-PL', 'query': trimmed},
+      cacheTtl: const Duration(hours: 1),
+    );
+    final results = (data['results'] as List<dynamic>? ?? const []);
+    return results
+        .whereType<Map>()
+        .map((e) => Movie.fromTmdbJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<List<Movie>> getTrendingMovies() async {
+    if (!hasApiKey) return _demoMovies;
+
+    final data = await _getJson(
+      '/trending/movie/week',
+      queryParameters: const {'language': 'pl-PL'},
+      cacheTtl: const Duration(hours: 2),
+    );
+    final results = (data['results'] as List<dynamic>? ?? const []);
+    return results
+        .whereType<Map>()
+        .map((e) => Movie.fromTmdbJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<List<Movie>> getPopularMovies() async {
+    if (!hasApiKey) {
+      return [_demoMovies[1], _demoMovies[0], _demoMovies[2], _demoMovies[3]];
+    }
+
+    final data = await _getJson(
+      '/movie/popular',
+      queryParameters: const {'language': 'pl-PL'},
+      cacheTtl: const Duration(hours: 2),
+    );
+    final results = (data['results'] as List<dynamic>? ?? const []);
+    return results
+        .whereType<Map>()
+        .map((e) => Movie.fromTmdbJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<List<Movie>> getTopRatedMovies() async {
+    if (!hasApiKey) {
+      final list = List<Movie>.from(_demoMovies)
+        ..sort((a, b) => b.voteAverage.compareTo(a.voteAverage));
+      return list;
+    }
+
+    final data = await _getJson(
+      '/movie/top_rated',
+      queryParameters: const {'language': 'pl-PL'},
+      cacheTtl: const Duration(hours: 2),
+    );
+    final results = (data['results'] as List<dynamic>? ?? const []);
+    return results
+        .whereType<Map>()
+        .map((e) => Movie.fromTmdbJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<List<TvGenre>> getMovieGenres() async {
+    if (!hasApiKey) return _demoMovieGenres;
+
+    final data = await _getJson(
+      '/genre/movie/list',
+      queryParameters: const {'language': 'pl-PL'},
+      cacheTtl: const Duration(hours: 24),
+    );
+    final genres = (data['genres'] as List<dynamic>? ?? const []);
+    return genres
+        .whereType<Map>()
+        .map((e) => TvGenre.fromTmdbJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<List<Movie>> discoverMovies({
+    int? watchProviderId,
+    int? genreId,
+    String sortBy = 'popularity.desc',
+  }) async {
+    if (!hasApiKey) {
+      var list = List<Movie>.from(_demoMovies);
+      if (watchProviderId != null) {
+        list = list.where((m) {
+          final providers = _demoMovieWatchProviders[m.id];
+          return providers != null && providers.hasProvider(watchProviderId);
+        }).toList();
+      }
+      if (genreId != null) {
+        list = list.where((m) => m.genreIds.contains(genreId)).toList();
+      }
+      if (sortBy == 'vote_average.desc') {
+        list.sort((a, b) => b.voteAverage.compareTo(a.voteAverage));
+      }
+      return list;
+    }
+
+    final queryParams = <String, String>{
+      'language': 'pl-PL',
+      'watch_region': 'PL',
+      'sort_by': sortBy,
+    };
+    if (watchProviderId != null) {
+      queryParams['with_watch_providers'] = '$watchProviderId';
+    }
+    if (genreId != null) {
+      queryParams['with_genres'] = '$genreId';
+    }
+
+    final data = await _getJson(
+      '/discover/movie',
+      queryParameters: queryParams,
+      cacheTtl: const Duration(hours: 2),
+    );
+    final results = (data['results'] as List<dynamic>? ?? const []);
+    return results
+        .whereType<Map>()
+        .map((e) => Movie.fromTmdbJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<Movie> getMovieDetails(int movieId) async {
+    if (!hasApiKey) {
+      return _demoMovies.firstWhere(
+        (m) => m.id == movieId,
+        orElse: () => _demoMovies.first,
+      );
+    }
+
+    final data = await _getJson(
+      '/movie/$movieId',
+      queryParameters: const {'language': 'pl-PL'},
+      errorPrefix: 'Błąd pobierania szczegółów filmu',
+    );
+    return Movie.fromTmdbJson(data);
+  }
+
+  Future<WatchProvidersPl> getMovieWatchProvidersPl(int movieId) async {
+    if (!hasApiKey) {
+      return _demoMovieWatchProviders[movieId] ?? WatchProvidersPl.empty;
+    }
+
+    final data = await _getJson(
+      '/movie/$movieId/watch/providers',
+      errorPrefix: 'Błąd pobierania platform VOD filmu',
+    );
+    final results = data['results'];
+    if (results is Map) {
+      final pl = results['PL'];
+      if (pl is Map) {
+        return WatchProvidersPl.fromTmdbJson(Map<String, dynamic>.from(pl));
+      }
+    }
+    return WatchProvidersPl.empty;
+  }
+
+  Future<List<CastMember>> getMovieCredits(int movieId) async {
+    if (!hasApiKey) {
+      return _demoMovieCredits[movieId] ?? _demoMovieCredits[693134]!;
+    }
+
+    final data = await _getJson(
+      '/movie/$movieId/credits',
+      queryParameters: const {'language': 'pl-PL'},
+      errorPrefix: 'Błąd pobierania obsady filmu',
+    );
+    final rawCast = (data['cast'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList()
+      ..sort((a, b) {
+        final orderA = (a['order'] as num?)?.toInt() ?? 9999;
+        final orderB = (b['order'] as num?)?.toInt() ?? 9999;
+        return orderA.compareTo(orderB);
+      });
+    return rawCast.take(15).map(CastMember.fromTmdbJson).toList();
+  }
+
+  Future<List<SeriesVideo>> getMovieVideos(int movieId) async {
+    if (!hasApiKey) {
+      return _sortVideos(
+        _demoMovieVideos[movieId] ?? _demoMovieVideos[693134]!,
+      );
+    }
+
+    final plVideos = await _fetchMovieYoutubeVideos(movieId, 'pl-PL');
+    final hasPlTrailerOrTeaser = plVideos.any(
+      (v) => v.type == 'Trailer' || v.type == 'Teaser',
+    );
+    if (hasPlTrailerOrTeaser) {
+      return _sortVideos(plVideos);
+    }
+
+    final enVideos = await _fetchMovieYoutubeVideos(movieId, 'en-US');
+    final seenKeys = <String>{};
+    final combined = <SeriesVideo>[];
+    for (final video in [...plVideos, ...enVideos]) {
+      if (seenKeys.add(video.key)) {
+        combined.add(video);
+      }
+    }
+    return _sortVideos(combined);
+  }
+
+  Future<List<SeriesVideo>> _fetchMovieYoutubeVideos(
+    int movieId,
+    String language,
+  ) async {
+    final data = await _getJson(
+      '/movie/$movieId/videos',
+      queryParameters: {'language': language},
+      errorPrefix: 'Błąd pobierania wideo filmu',
+    );
+    final results = (data['results'] as List<dynamic>? ?? const []);
+    return results
+        .whereType<Map>()
+        .map((e) => SeriesVideo.fromTmdbJson(Map<String, dynamic>.from(e)))
+        .where((v) => v.youtubeUri != null)
+        .toList();
+  }
+
+  Future<List<Movie>> getMovieRecommendations(int movieId) async {
+    if (!hasApiKey) {
+      return _demoMovies.where((m) => m.id != movieId).toList();
+    }
+
+    final data = await _getJson(
+      '/movie/$movieId/recommendations',
+      queryParameters: const {'language': 'pl-PL'},
+      errorPrefix: 'Błąd pobierania podobnych filmów',
+    );
+    final results = (data['results'] as List<dynamic>? ?? const []);
+    return results
+        .whereType<Map>()
+        .map((e) => Movie.fromTmdbJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<List<SeriesReview>> getMovieReviews(int movieId) async {
+    if (!hasApiKey) {
+      return _demoMovieReviews[movieId] ?? _demoMovieReviews[693134]!;
+    }
+
+    final plReviews = await _fetchMovieReviews(movieId, 'pl-PL');
+    final enReviews = await _fetchMovieReviews(movieId, 'en-US');
+
+    final seenIds = <String>{};
+    final combined = <SeriesReview>[];
+    for (final review in [...plReviews, ...enReviews]) {
+      final key = review.id.isNotEmpty
+          ? review.id
+          : '${review.author}_${review.createdAt ?? ''}';
+      if (review.content.isNotEmpty && seenIds.add(key)) {
+        combined.add(review);
+      }
+    }
+    return combined;
+  }
+
+  Future<List<SeriesReview>> _fetchMovieReviews(
+    int movieId,
+    String language,
+  ) async {
+    final data = await _getJson(
+      '/movie/$movieId/reviews',
+      queryParameters: {'language': language},
+      errorPrefix: 'Błąd pobierania recenzji filmu',
+    );
+    final results = (data['results'] as List<dynamic>? ?? const []);
+    final shortLang = language.split('-').first;
+    return results
+        .whereType<Map>()
+        .map(
+          (e) => SeriesReview.fromTmdbJson(
+            Map<String, dynamic>.from(e),
+            language: shortLang,
+          ),
+        )
+        .toList();
+  }
+
+  static const List<TvGenre> _demoMovieGenres = [
+    TvGenre(id: 878, name: 'Sci-Fi'),
+    TvGenre(id: 18, name: 'Dramat'),
+    TvGenre(id: 28, name: 'Akcja'),
+    TvGenre(id: 53, name: 'Thriller'),
+    TvGenre(id: 16, name: 'Animacja'),
+  ];
+
+  static const List<Movie> _demoMovies = [
+    Movie(
+      id: 693134,
+      title: 'Diuna: Część druga',
+      overview:
+          'Paul Atryda jednoczy się z Chani i Fremenami, szukając zemsty na spiskowcach, którzy zniszczyli jego rodzinę.',
+      releaseDate: '2024-02-28',
+      voteAverage: 8.3,
+      runtime: 166,
+      status: 'Released',
+      genreIds: [878, 12],
+      genres: [
+        TvGenre(id: 878, name: 'Sci-Fi'),
+        TvGenre(id: 18, name: 'Dramat'),
+      ],
+    ),
+    Movie(
+      id: 872585,
+      title: 'Oppenheimer',
+      overview:
+          'Historia amerykańskiego fizyka J. Roberta Oppenheimera i jego roli w stworzeniu bomby atomowej podczas II wojny światowej.',
+      releaseDate: '2023-07-19',
+      voteAverage: 8.1,
+      runtime: 181,
+      status: 'Released',
+      genreIds: [18, 53],
+      genres: [
+        TvGenre(id: 18, name: 'Dramat'),
+        TvGenre(id: 53, name: 'Thriller'),
+      ],
+    ),
+    Movie(
+      id: 27205,
+      title: 'Incepcja',
+      overview:
+          'Czasy, gdy technologia pozwala na wchodzenie w świat snów. Złodziej Cobb otrzymuje zadanie zaszczepienia myśli w podświadomości ofiary.',
+      releaseDate: '2010-07-15',
+      voteAverage: 8.4,
+      runtime: 148,
+      status: 'Released',
+      genreIds: [28, 878, 53],
+      genres: [
+        TvGenre(id: 28, name: 'Akcja'),
+        TvGenre(id: 878, name: 'Sci-Fi'),
+      ],
+    ),
+    Movie(
+      id: 569094,
+      title: 'Spider-Man: Poprzez multiwersum',
+      overview:
+          'Miles Morales wyrusza w podróż przez multiwersum, gdzie spotyka zespół Spider-Ludzi chroniących jego istnienie.',
+      releaseDate: '2023-05-31',
+      voteAverage: 8.4,
+      runtime: 140,
+      status: 'Released',
+      genreIds: [16, 28, 878],
+      genres: [
+        TvGenre(id: 16, name: 'Animacja'),
+        TvGenre(id: 28, name: 'Akcja'),
+      ],
+    ),
+  ];
+
+  static const Map<int, WatchProvidersPl> _demoMovieWatchProviders = {
+    693134: WatchProvidersPl(
+      link: 'https://www.themoviedb.org/movie/693134-dune-part-two/watch?locale=PL',
+      flatrate: [
+        WatchProviderInfo(
+          providerId: 1899,
+          providerName: 'Max',
+          logoPath: '/726xnvmkuvv7jkz1byAdffROEX4.png',
+          displayPriority: 2,
+        ),
+      ],
+    ),
+    872585: WatchProvidersPl(
+      link: 'https://www.themoviedb.org/movie/872585-oppenheimer/watch?locale=PL',
+      flatrate: [
+        WatchProviderInfo(
+          providerId: 1773,
+          providerName: 'SkyShowtime',
+          logoPath: '/jmR7jEAfgu7OruzVGNBnU9BUW0d.png',
+          displayPriority: 6,
+        ),
+      ],
+    ),
+    27205: WatchProvidersPl(
+      link: 'https://www.themoviedb.org/movie/27205-inception/watch?locale=PL',
+      flatrate: [
+        WatchProviderInfo(
+          providerId: 8,
+          providerName: 'Netflix',
+          logoPath: '/gkBLKY6aHLKHmlyUlZW21l6hW4X.png',
+          displayPriority: 1,
+        ),
+      ],
+    ),
+    569094: WatchProvidersPl(
+      link: 'https://www.themoviedb.org/movie/569094/watch?locale=PL',
+      flatrate: [
+        WatchProviderInfo(
+          providerId: 337,
+          providerName: 'Disney+',
+          logoPath: '/iLCmLLMD70OxdD9URgc9pHUpwV.png',
+          displayPriority: 3,
+        ),
+      ],
+    ),
+  };
+
+  static const Map<int, List<CastMember>> _demoMovieCredits = {
+    693134: [
+      CastMember(id: 1190668, name: 'Timothée Chalamet', character: 'Paul Atryda'),
+      CastMember(id: 505710, name: 'Zendaya', character: 'Chani'),
+      CastMember(id: 933238, name: 'Rebecca Ferguson', character: 'Lady Jessika'),
+    ],
+    872585: [
+      CastMember(id: 2037, name: 'Cillian Murphy', character: 'J. Robert Oppenheimer'),
+      CastMember(id: 5081, name: 'Emily Blunt', character: 'Kitty Oppenheimer'),
+      CastMember(id: 3223, name: 'Robert Downey Jr.', character: 'Lewis Strauss'),
+    ],
+  };
+
+  static const Map<int, List<SeriesVideo>> _demoMovieVideos = {
+    693134: [
+      SeriesVideo(
+        key: 'Way9Dexny3w',
+        name: 'Diuna: Część druga — Oficjalny zwiastun',
+        site: 'YouTube',
+        type: 'Trailer',
+        official: true,
+        iso6391: 'pl',
+      ),
+    ],
+    872585: [
+      SeriesVideo(
+        key: 'uYPbbksJxIg',
+        name: 'Oppenheimer — Oficjalny zwiastun',
+        site: 'YouTube',
+        type: 'Trailer',
+        official: true,
+        iso6391: 'en',
+      ),
+    ],
+  };
+
+  static const Map<int, List<SeriesReview>> _demoMovieReviews = {
+    693134: [
+      SeriesReview(
+        id: 'demo-movie-rev-1',
+        author: 'MarekKino',
+        rating: 9.0,
+        createdAt: '2026-03-12T19:00:00Z',
+        language: 'pl',
+        content:
+            'Monumentalne kino sci-fi! Denis Villeneuve połączył genialne zdjęcia Greiga Frasera z potężną ścieżką dźwiękową Hansa Zimmera. Tempo i skala wydarzeń na Arrakis robią ogromne wrażenie od pierwszej do ostatniej minuty.',
+      ),
+    ],
+  };
 }
