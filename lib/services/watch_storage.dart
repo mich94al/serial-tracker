@@ -71,18 +71,42 @@ class WatchStorage extends ChangeNotifier {
 
       for (final entry in localBackup.entries) {
         final remote = remoteMap[entry.key];
+        final local = entry.value;
         if (remote == null) {
-          await colRef.doc('${entry.key}').set(entry.value.toJson());
+          await colRef.doc('${entry.key}').set(local.toJson());
         } else {
-          final mergedKeys = {...remote.watchedKeys, ...entry.value.watchedKeys};
+          final mergedKeys = {...remote.watchedKeys, ...local.watchedKeys};
           final mergedCounts = remote.seasonEpisodeCounts.isNotEmpty
               ? remote.seasonEpisodeCounts
-              : entry.value.seasonEpisodeCounts;
-          if (mergedKeys.length > remote.watchedKeys.length ||
-              (remote.seasonEpisodeCounts.isEmpty && mergedCounts.isNotEmpty)) {
+              : local.seasonEpisodeCounts;
+          final mergedManualStatus = remote.manualStatus ?? local.manualStatus;
+          final mergedTmdbStatus = remote.tmdbStatus ?? local.tmdbStatus;
+          final mergedNextEpisode =
+              remote.nextEpisodeToAir ?? local.nextEpisodeToAir;
+          final mergedProviders =
+              remote.watchProvidersPl ?? local.watchProvidersPl;
+          final mergedProvidersUpdatedAt =
+              remote.providersUpdatedAt ?? local.providersUpdatedAt;
+
+          final needsUpdate = mergedKeys.length > remote.watchedKeys.length ||
+              (remote.seasonEpisodeCounts.isEmpty && mergedCounts.isNotEmpty) ||
+              (remote.manualStatus == null && mergedManualStatus != null) ||
+              (remote.tmdbStatus == null && mergedTmdbStatus != null) ||
+              (remote.nextEpisodeToAir == null &&
+                  mergedNextEpisode != null) ||
+              (remote.watchProvidersPl == null && mergedProviders != null) ||
+              (remote.providersUpdatedAt == null &&
+                  mergedProvidersUpdatedAt != null);
+
+          if (needsUpdate) {
             final merged = remote.copyWith(
               watchedKeys: mergedKeys,
               seasonEpisodeCounts: mergedCounts,
+              manualStatus: mergedManualStatus,
+              tmdbStatus: mergedTmdbStatus,
+              nextEpisodeToAir: mergedNextEpisode,
+              watchProvidersPl: mergedProviders,
+              providersUpdatedAt: mergedProvidersUpdatedAt,
             );
             await colRef.doc('${entry.key}').set(merged.toJson());
           }
@@ -131,7 +155,9 @@ class WatchStorage extends ChangeNotifier {
       final decoded = jsonDecode(raw) as List<dynamic>;
       _items.clear();
       for (final entry in decoded) {
-        final item = WatchedSeries.fromJson(entry as Map<String, dynamic>);
+        final item = WatchedSeries.fromJson(
+          Map<String, dynamic>.from(entry as Map),
+        );
         _items[item.seriesId] = item;
       }
     }
@@ -168,6 +194,130 @@ class WatchStorage extends ChangeNotifier {
     }
   }
 
+  Future<void> addToList(
+    TvSeries series, {
+    SeriesStatus? status,
+    WatchProvidersPl? watchProvidersPl,
+  }) async {
+    final existing = _items[series.id];
+    final counts = series.seasonEpisodeCounts.isNotEmpty
+        ? series.seasonEpisodeCounts
+        : (existing?.seasonEpisodeCounts ?? const {});
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    _items[series.id] = WatchedSeries(
+      seriesId: series.id,
+      title: series.title,
+      posterPath: series.posterPath ?? existing?.posterPath,
+      totalEpisodes: series.totalEpisodes > 0
+          ? series.totalEpisodes
+          : (existing?.totalEpisodes ?? 0),
+      watchedKeys: existing?.watchedKeys ?? const {},
+      seasonEpisodeCounts: counts,
+      manualStatus: status ?? existing?.manualStatus,
+      tmdbStatus: series.status ?? existing?.tmdbStatus,
+      nextEpisodeToAir: series.nextEpisodeToAir ?? existing?.nextEpisodeToAir,
+      watchProvidersPl: watchProvidersPl ?? existing?.watchProvidersPl,
+      notificationsEnabled: existing?.notificationsEnabled ?? true,
+      providersUpdatedAt:
+          watchProvidersPl != null ? nowIso : existing?.providersUpdatedAt,
+    );
+    await _syncSeries(series.id);
+  }
+
+  Future<void> removeFromList(int seriesId) async {
+    if (!_items.containsKey(seriesId)) return;
+    _items.remove(seriesId);
+    await _syncSeries(seriesId);
+  }
+
+  Future<void> setSeriesStatus(int seriesId, SeriesStatus? status) async {
+    final existing = _items[seriesId];
+    if (existing == null) return;
+    _items[seriesId] = status == null
+        ? existing.copyWith(clearManualStatus: true)
+        : existing.copyWith(manualStatus: status);
+    await _syncSeries(seriesId);
+  }
+
+  Future<void> setSeriesNotificationsEnabled(
+    int seriesId,
+    bool enabled,
+  ) async {
+    final existing = _items[seriesId];
+    if (existing == null) return;
+    _items[seriesId] = existing.copyWith(notificationsEnabled: enabled);
+    await _syncSeries(seriesId);
+  }
+
+  Future<void> updateSeriesMetadata(
+    int seriesId, {
+    TvSeries? details,
+    WatchProvidersPl? watchProvidersPl,
+  }) async {
+    final existing = _items[seriesId];
+    if (existing == null) return;
+    if (details == null && watchProvidersPl == null) return;
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    _items[seriesId] = existing.copyWith(
+      title: details?.title ?? existing.title,
+      posterPath: details?.posterPath ?? existing.posterPath,
+      totalEpisodes: details != null && details.totalEpisodes > 0
+          ? details.totalEpisodes
+          : existing.totalEpisodes,
+      seasonEpisodeCounts:
+          details != null && details.seasonEpisodeCounts.isNotEmpty
+              ? details.seasonEpisodeCounts
+              : existing.seasonEpisodeCounts,
+      tmdbStatus: details?.status ?? existing.tmdbStatus,
+      nextEpisodeToAir: details?.nextEpisodeToAir,
+      clearNextEpisodeToAir: details != null && details.nextEpisodeToAir == null,
+      watchProvidersPl: watchProvidersPl ?? existing.watchProvidersPl,
+      providersUpdatedAt:
+          watchProvidersPl != null ? nowIso : existing.providersUpdatedAt,
+    );
+    await _syncSeries(seriesId);
+  }
+
+  Future<void> refreshSeriesFromTmdb(int seriesId, TmdbService tmdb) async {
+    if (!_items.containsKey(seriesId)) return;
+
+    TvSeries? details;
+    WatchProvidersPl? providers;
+
+    try {
+      details = await tmdb.getSeriesDetails(seriesId);
+    } catch (e) {
+      debugPrint('Błąd odświeżania szczegółów serialu $seriesId: $e');
+    }
+
+    try {
+      providers = await tmdb.getWatchProvidersPl(seriesId);
+    } catch (e) {
+      debugPrint('Błąd odświeżania platform VOD dla serialu $seriesId: $e');
+    }
+
+    if (details != null || providers != null) {
+      await updateSeriesMetadata(
+        seriesId,
+        details: details,
+        watchProvidersPl: providers,
+      );
+    }
+  }
+
+  Future<void> refreshAllMetadataFromTmdb(TmdbService tmdb) async {
+    final ids = _items.keys.toList();
+    for (final seriesId in ids) {
+      try {
+        await refreshSeriesFromTmdb(seriesId, tmdb);
+      } catch (e) {
+        debugPrint('Błąd odświeżania metadanych serialu $seriesId: $e');
+      }
+    }
+  }
+
   Future<void> toggleEpisode(TvSeries series, Episode episode) async {
     final existing = _items[series.id];
     final keys = Set<String>.from(existing?.watchedKeys ?? const {});
@@ -177,23 +327,25 @@ class WatchStorage extends ChangeNotifier {
       keys.add(episode.key);
     }
 
-    if (keys.isEmpty) {
-      _items.remove(series.id);
-    } else {
-      final counts = series.seasonEpisodeCounts.isNotEmpty
-          ? series.seasonEpisodeCounts
-          : (existing?.seasonEpisodeCounts ?? const {});
-      _items[series.id] = WatchedSeries(
-        seriesId: series.id,
-        title: series.title,
-        posterPath: series.posterPath,
-        totalEpisodes: series.totalEpisodes > 0
-            ? series.totalEpisodes
-            : (existing?.totalEpisodes ?? keys.length),
-        watchedKeys: keys,
-        seasonEpisodeCounts: counts,
-      );
-    }
+    final counts = series.seasonEpisodeCounts.isNotEmpty
+        ? series.seasonEpisodeCounts
+        : (existing?.seasonEpisodeCounts ?? const {});
+    _items[series.id] = WatchedSeries(
+      seriesId: series.id,
+      title: series.title,
+      posterPath: series.posterPath ?? existing?.posterPath,
+      totalEpisodes: series.totalEpisodes > 0
+          ? series.totalEpisodes
+          : (existing?.totalEpisodes ?? keys.length),
+      watchedKeys: keys,
+      seasonEpisodeCounts: counts,
+      manualStatus: existing?.manualStatus,
+      tmdbStatus: series.status ?? existing?.tmdbStatus,
+      nextEpisodeToAir: series.nextEpisodeToAir ?? existing?.nextEpisodeToAir,
+      watchProvidersPl: existing?.watchProvidersPl,
+      notificationsEnabled: existing?.notificationsEnabled ?? true,
+      providersUpdatedAt: existing?.providersUpdatedAt,
+    );
     await _syncSeries(series.id);
   }
 
@@ -212,23 +364,25 @@ class WatchStorage extends ChangeNotifier {
       }
     }
 
-    if (keys.isEmpty) {
-      _items.remove(series.id);
-    } else {
-      final counts = series.seasonEpisodeCounts.isNotEmpty
-          ? series.seasonEpisodeCounts
-          : (existing?.seasonEpisodeCounts ?? const {});
-      _items[series.id] = WatchedSeries(
-        seriesId: series.id,
-        title: series.title,
-        posterPath: series.posterPath,
-        totalEpisodes: series.totalEpisodes > 0
-            ? series.totalEpisodes
-            : (existing?.totalEpisodes ?? keys.length),
-        watchedKeys: keys,
-        seasonEpisodeCounts: counts,
-      );
-    }
+    final counts = series.seasonEpisodeCounts.isNotEmpty
+        ? series.seasonEpisodeCounts
+        : (existing?.seasonEpisodeCounts ?? const {});
+    _items[series.id] = WatchedSeries(
+      seriesId: series.id,
+      title: series.title,
+      posterPath: series.posterPath ?? existing?.posterPath,
+      totalEpisodes: series.totalEpisodes > 0
+          ? series.totalEpisodes
+          : (existing?.totalEpisodes ?? keys.length),
+      watchedKeys: keys,
+      seasonEpisodeCounts: counts,
+      manualStatus: existing?.manualStatus,
+      tmdbStatus: series.status ?? existing?.tmdbStatus,
+      nextEpisodeToAir: series.nextEpisodeToAir ?? existing?.nextEpisodeToAir,
+      watchProvidersPl: existing?.watchProvidersPl,
+      notificationsEnabled: existing?.notificationsEnabled ?? true,
+      providersUpdatedAt: existing?.providersUpdatedAt,
+    );
     await _syncSeries(series.id);
   }
 
@@ -251,6 +405,9 @@ class WatchStorage extends ChangeNotifier {
             ? details.totalEpisodes
             : item.totalEpisodes,
         seasonEpisodeCounts: counts,
+        tmdbStatus: details.status ?? item.tmdbStatus,
+        nextEpisodeToAir: details.nextEpisodeToAir,
+        clearNextEpisodeToAir: details.nextEpisodeToAir == null,
       );
       _items[seriesId] = item;
     }
