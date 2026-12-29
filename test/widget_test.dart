@@ -7,7 +7,8 @@ void main() {
       (tester) async {
     await tester.pumpWidget(const SerialTrackerApp());
     expect(find.text('Moja lista'), findsWidgets);
-    expect(find.text('Szukaj'), findsOneWidget);
+    expect(find.text('Odkrywaj'), findsOneWidget);
+    expect(find.text('Kalendarz'), findsOneWidget);
     expect(find.text('Zaloguj'), findsOneWidget);
   });
 
