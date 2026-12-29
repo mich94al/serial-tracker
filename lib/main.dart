@@ -1,9 +1,11 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'firebase_options.dart';
+import 'screens/calendar_screen.dart';
 import 'screens/my_list_screen.dart';
 import 'screens/search_screen.dart';
 import 'services/auth_service.dart';
+import 'services/notification_service.dart';
 import 'services/tmdb_service.dart';
 import 'services/watch_storage.dart';
 
@@ -30,15 +32,30 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
   final TmdbService _tmdb = TmdbService();
   final WatchStorage _storage = WatchStorage();
   final AuthService _auth = AuthService();
+  final NotificationService _notifications = NotificationService();
 
   @override
   void initState() {
     super.initState();
+    _storage.addListener(_onStorageChanged);
     _storage.load();
+    _notifications.init().then((_) {
+      if (_storage.isLoaded) {
+        _notifications.syncNotifications(_storage.allSeries);
+      }
+    });
+  }
+
+  void _onStorageChanged() {
+    if (_storage.isLoaded) {
+      _notifications.syncNotifications(_storage.allSeries);
+    }
   }
 
   @override
   void dispose() {
+    _storage.removeListener(_onStorageChanged);
+    _notifications.dispose();
     _storage.dispose();
     super.dispose();
   }
@@ -59,6 +76,7 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
         tmdb: _tmdb,
         storage: _storage,
         auth: _auth,
+        notifications: _notifications,
       ),
     );
   }
@@ -68,12 +86,14 @@ class HomeShell extends StatefulWidget {
   final TmdbService tmdb;
   final WatchStorage storage;
   final AuthService auth;
+  final NotificationService notifications;
 
   const HomeShell({
     super.key,
     required this.tmdb,
     required this.storage,
     required this.auth,
+    required this.notifications,
   });
 
   @override
@@ -120,7 +140,7 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    final titles = ['Moja lista', 'Szukaj seriali'];
+    final titles = ['Moja lista', 'Odkrywaj', 'Kalendarz'];
     return AnimatedBuilder(
       animation: widget.storage,
       builder: (context, _) {
@@ -221,6 +241,12 @@ class _HomeShellState extends State<HomeShell> {
                 tmdb: widget.tmdb,
                 storage: widget.storage,
               ),
+              CalendarScreen(
+                tmdb: widget.tmdb,
+                storage: widget.storage,
+                notifications: widget.notifications,
+                onGoToSearch: () => setState(() => _currentIndex = 1),
+              ),
             ],
           ),
           bottomNavigationBar: NavigationBar(
@@ -235,7 +261,12 @@ class _HomeShellState extends State<HomeShell> {
               NavigationDestination(
                 icon: Icon(Icons.search_outlined),
                 selectedIcon: Icon(Icons.search),
-                label: 'Szukaj',
+                label: 'Odkrywaj',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.calendar_month_outlined),
+                selectedIcon: Icon(Icons.calendar_month),
+                label: 'Kalendarz',
               ),
             ],
           ),
