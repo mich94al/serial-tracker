@@ -272,8 +272,10 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
           final watched = widget.storage.getSeries(widget.seriesId);
           final watchedKeys = watched?.watchedKeys ?? const <String>{};
 
-          final allSeasonWatched = _episodes.isNotEmpty &&
-              _episodes.every((ep) => watchedKeys.contains(ep.key));
+          final airedEpisodes =
+              _episodes.where((ep) => !ep.isUnaired()).toList();
+          final allSeasonWatched = airedEpisodes.isNotEmpty &&
+              airedEpisodes.every((ep) => watchedKeys.contains(ep.key));
 
           return Scaffold(
             appBar: AppBar(
@@ -1063,6 +1065,7 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
   ) {
     final theme = Theme.of(context);
     final episodeRatings = watched?.episodeRatings ?? const <String, int>{};
+    final hasAiredEpisodes = _episodes.any((ep) => !ep.isUnaired());
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1073,9 +1076,57 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
             runSpacing: 8,
             children: series.seasons.map((season) {
               final selected = season.seasonNumber == _selectedSeason;
+              final seasonWatchedCount = watchedKeys
+                  .where((k) => k.startsWith('${season.seasonNumber}_'))
+                  .length;
+              final totalInSeason = season.episodeCount;
+              final isSeasonCompleted =
+                  totalInSeason > 0 && seasonWatchedCount >= totalInSeason;
+              final isSeasonInProgress =
+                  !isSeasonCompleted && seasonWatchedCount > 0;
+
+              Color? accentColor;
+              IconData? statusIcon;
+              if (isSeasonCompleted) {
+                accentColor = Colors.greenAccent.shade400;
+                statusIcon = Icons.check_circle;
+              } else if (isSeasonInProgress) {
+                accentColor = Colors.amber;
+                statusIcon = Icons.timelapse;
+              }
+
               return ChoiceChip(
-                label: Text(season.name),
+                showCheckmark: false,
+                avatar: statusIcon != null
+                    ? Icon(statusIcon, size: 16, color: accentColor)
+                    : null,
+                label: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(season.name),
+                    if (totalInSeason > 0 && seasonWatchedCount > 0) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        '$seasonWatchedCount/$totalInSeason',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: accentColor,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
                 selected: selected,
+                backgroundColor: accentColor?.withValues(alpha: 0.12),
+                selectedColor: accentColor?.withValues(alpha: 0.28),
+                side: accentColor != null
+                    ? BorderSide(
+                        color: accentColor.withValues(
+                          alpha: selected ? 0.95 : 0.55,
+                        ),
+                        width: selected ? 1.5 : 1,
+                      )
+                    : null,
                 onSelected: (_) => _loadEpisodes(season.seasonNumber),
               );
             }).toList(),
@@ -1090,16 +1141,26 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
                 style: theme.textTheme.titleMedium,
               ),
               TextButton.icon(
-                onPressed: () => widget.storage.markSeasonWatched(
-                  series,
-                  _episodes,
-                  watched: !allSeasonWatched,
-                ),
+                onPressed: hasAiredEpisodes
+                    ? () => widget.storage.markSeasonWatched(
+                          series,
+                          _episodes,
+                          watched: !allSeasonWatched,
+                        )
+                    : null,
                 icon: Icon(
-                  allSeasonWatched ? Icons.remove_done : Icons.done_all,
+                  !hasAiredEpisodes
+                      ? Icons.schedule
+                      : allSeasonWatched
+                          ? Icons.remove_done
+                          : Icons.done_all,
                 ),
                 label: Text(
-                  allSeasonWatched ? 'Odznacz sezon' : 'Oznacz cały sezon',
+                  !hasAiredEpisodes
+                      ? 'Brak wyemitowanych'
+                      : allSeasonWatched
+                          ? 'Odznacz sezon'
+                          : 'Oznacz cały sezon',
                 ),
               ),
             ],
@@ -1112,6 +1173,8 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
         else
           ..._episodes.map((ep) {
             final isWatched = watchedKeys.contains(ep.key);
+            final isUnaired = ep.isUnaired();
+            final canMark = !isUnaired || isWatched;
             final epRating = episodeRatings[ep.key];
             final hasAirDate =
                 ep.airDate != null && ep.airDate!.trim().isNotEmpty;
@@ -1124,15 +1187,37 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
             ];
 
             Widget? subtitle;
-            if (metaParts.isNotEmpty || epRating != null || hasOverview) {
+            if (metaParts.isNotEmpty ||
+                epRating != null ||
+                hasOverview ||
+                isUnaired) {
               subtitle = Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (metaParts.isNotEmpty || epRating != null)
+                  if (metaParts.isNotEmpty || epRating != null || isUnaired)
                     Wrap(
                       spacing: 8,
+                      runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
+                        if (isUnaired)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              'Nie wyemitowano',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
                         if (metaParts.isNotEmpty)
                           Text(
                             metaParts.join(' • '),
@@ -1175,38 +1260,47 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
               contentPadding: EdgeInsets.zero,
               leading: Checkbox(
                 value: isWatched,
-                onChanged: (_) => widget.storage.toggleEpisode(series, ep),
+                onChanged: canMark
+                    ? (_) => widget.storage.toggleEpisode(series, ep)
+                    : null,
               ),
               title: Text(
                 '${Episode.formatCode(ep.seasonNumber, ep.episodeNumber)} • ${ep.name}',
+                style: isUnaired
+                    ? TextStyle(color: theme.colorScheme.onSurfaceVariant)
+                    : null,
               ),
               subtitle: subtitle,
               onTap: () => _showEpisodeDetailSheet(series, ep),
-              onLongPress: () =>
-                  _handleMarkUpToEpisode(series, ep, watchedKeys),
+              onLongPress: isUnaired
+                  ? null
+                  : () => _handleMarkUpToEpisode(series, ep, watchedKeys),
               trailing: PopupMenuButton<String>(
                 tooltip: 'Akcje odcinka',
                 icon: const Icon(Icons.more_vert, size: 20),
                 onSelected: (value) {
                   switch (value) {
                     case 'mark_up_to':
-                      _handleMarkUpToEpisode(series, ep, watchedKeys);
+                      if (!isUnaired) {
+                        _handleMarkUpToEpisode(series, ep, watchedKeys);
+                      }
                     case 'details':
                       _showEpisodeDetailSheet(series, ep);
                   }
                 },
-                itemBuilder: (context) => const [
-                  PopupMenuItem<String>(
-                    value: 'mark_up_to',
-                    child: Row(
-                      children: [
-                        Icon(Icons.done_all, size: 18),
-                        SizedBox(width: 8),
-                        Text('Oznacz do tego odcinka'),
-                      ],
+                itemBuilder: (context) => [
+                  if (!isUnaired)
+                    const PopupMenuItem<String>(
+                      value: 'mark_up_to',
+                      child: Row(
+                        children: [
+                          Icon(Icons.done_all, size: 18),
+                          SizedBox(width: 8),
+                          Text('Oznacz do tego odcinka'),
+                        ],
+                      ),
                     ),
-                  ),
-                  PopupMenuItem<String>(
+                  const PopupMenuItem<String>(
                     value: 'details',
                     child: Row(
                       children: [
@@ -1573,23 +1667,32 @@ class _EpisodeDetailSheetState extends State<_EpisodeDetailSheet> {
                       runSpacing: 8,
                       children: [
                         FilledButton.tonalIcon(
-                          onPressed: () =>
-                              widget.storage.toggleEpisode(widget.series, ep),
+                          onPressed: (!ep.isUnaired() || isWatched)
+                              ? () => widget.storage
+                                  .toggleEpisode(widget.series, ep)
+                              : null,
                           icon: Icon(
-                            isWatched
-                                ? Icons.check_box
-                                : Icons.check_box_outline_blank,
+                            ep.isUnaired() && !isWatched
+                                ? Icons.schedule
+                                : isWatched
+                                    ? Icons.check_box
+                                    : Icons.check_box_outline_blank,
                             size: 18,
                           ),
                           label: Text(
-                            isWatched ? 'Obejrzany' : 'Oznacz jako obejrzany',
+                            ep.isUnaired() && !isWatched
+                                ? 'Jeszcze nie wyemitowano'
+                                : isWatched
+                                    ? 'Obejrzany'
+                                    : 'Oznacz jako obejrzany',
                           ),
                         ),
-                        OutlinedButton.icon(
-                          onPressed: widget.onMarkUpToHere,
-                          icon: const Icon(Icons.done_all, size: 18),
-                          label: const Text('Oznacz do tego odcinka'),
-                        ),
+                        if (!ep.isUnaired())
+                          OutlinedButton.icon(
+                            onPressed: widget.onMarkUpToHere,
+                            icon: const Icon(Icons.done_all, size: 18),
+                            label: const Text('Oznacz do tego odcinka'),
+                          ),
                       ],
                     ),
                     const SizedBox(height: 18),

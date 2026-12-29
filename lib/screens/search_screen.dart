@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/series.dart';
 import '../services/episode_comments_service.dart';
 import '../services/theme_settings.dart';
@@ -56,6 +57,8 @@ class SearchScreen extends StatefulWidget {
 }
 
 class _SearchScreenState extends State<SearchScreen> {
+  static const String _filtersExpandedPrefKey = 'search_filters_expanded_v1';
+
   final TextEditingController _controller = TextEditingController();
   Timer? _debounceTimer;
 
@@ -64,6 +67,7 @@ class _SearchScreenState extends State<SearchScreen> {
   String _activeQuery = '';
   int? _selectedProviderId;
   int? _selectedGenreId;
+  bool _filtersExpanded = true;
 
   List<TvGenre> _genres = const [];
   List<TvSeries> _seriesResults = const [];
@@ -75,9 +79,14 @@ class _SearchScreenState extends State<SearchScreen> {
   bool get _hasActiveFilters =>
       _selectedProviderId != null || _selectedGenreId != null;
 
+  int get _activeFilterCount =>
+      (_selectedProviderId != null ? 1 : 0) +
+      (_selectedGenreId != null ? 1 : 0);
+
   @override
   void initState() {
     super.initState();
+    _loadFilterPrefs();
     if (widget.mediaTypeNotifier != null) {
       _mediaType = widget.mediaTypeNotifier!.value;
       widget.mediaTypeNotifier!.addListener(_onExternalMediaTypeChanged);
@@ -85,6 +94,24 @@ class _SearchScreenState extends State<SearchScreen> {
     _controller.addListener(_onControllerChanged);
     _loadGenres();
     _loadResults();
+  }
+
+  Future<void> _loadFilterPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final expanded = prefs.getBool(_filtersExpandedPrefKey);
+      if (!mounted || expanded == null) return;
+      setState(() => _filtersExpanded = expanded);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleFiltersExpanded() async {
+    final next = !_filtersExpanded;
+    setState(() => _filtersExpanded = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_filtersExpandedPrefKey, next);
+    } catch (_) {}
   }
 
   void _onExternalMediaTypeChanged() {
@@ -392,33 +419,65 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ),
         ),
-        if (!isSearching)
-          SizedBox(
-            height: 40,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              scrollDirection: Axis.horizontal,
-              itemCount: _DiscoverSection.values.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
-                final section = _DiscoverSection.values[index];
-                final selected = _section == section;
-                return ChoiceChip(
-                  avatar: Icon(section.icon, size: 16),
-                  label: Text(section.chipLabel),
-                  selected: selected,
-                  showCheckmark: false,
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (_) => _selectSection(section),
-                );
-              },
-            ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+          child: Row(
+            children: [
+              FilterChip(
+                label: Text(
+                  _activeFilterCount > 0
+                      ? 'Filtry ($_activeFilterCount)'
+                      : 'Filtry',
+                ),
+                avatar: Icon(
+                  _filtersExpanded ? Icons.expand_less : Icons.tune,
+                  size: 16,
+                ),
+                selected: _filtersExpanded || _activeFilterCount > 0,
+                showCheckmark: false,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) => _toggleFiltersExpanded(),
+              ),
+              const Spacer(),
+              if (!_filtersExpanded && !isSearching)
+                Text(
+                  _section.chipLabel,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
           ),
-        const SizedBox(height: 6),
-        _buildProviderBar(),
-        if (_genres.isNotEmpty) ...[
+        ),
+        if (_filtersExpanded) ...[
+          if (!isSearching)
+            SizedBox(
+              height: 40,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                scrollDirection: Axis.horizontal,
+                itemCount: _DiscoverSection.values.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final section = _DiscoverSection.values[index];
+                  final selected = _section == section;
+                  return ChoiceChip(
+                    avatar: Icon(section.icon, size: 16),
+                    label: Text(section.chipLabel),
+                    selected: selected,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => _selectSection(section),
+                  );
+                },
+              ),
+            ),
           const SizedBox(height: 6),
-          _buildGenreBar(),
+          _buildProviderBar(),
+          if (_genres.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            _buildGenreBar(),
+          ],
         ],
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 12, 4),

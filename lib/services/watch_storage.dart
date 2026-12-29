@@ -692,6 +692,7 @@ class WatchStorage extends ChangeNotifier {
     if (keys.contains(episode.key)) {
       keys.remove(episode.key);
     } else {
+      if (episode.isUnaired()) return;
       keys.add(episode.key);
     }
 
@@ -721,6 +722,7 @@ class WatchStorage extends ChangeNotifier {
         Map<String, int>.from(existing?.episodeRuntimes ?? const {});
     for (final ep in episodes) {
       if (watched) {
+        if (ep.isUnaired()) continue;
         keys.add(ep.key);
       } else {
         keys.remove(ep.key);

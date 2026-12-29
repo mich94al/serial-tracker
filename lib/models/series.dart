@@ -631,6 +631,21 @@ class Episode {
 
   String get key => '${seasonNumber}_$episodeNumber';
 
+  DateTime? get parsedAirDate =>
+      airDate != null && airDate!.trim().isNotEmpty
+          ? DateTime.tryParse(airDate!.trim())
+          : null;
+
+  /// Zwraca `true`, jeśli data emisji odcinka wypada w przyszłości.
+  bool isUnaired({DateTime? now}) {
+    final air = parsedAirDate;
+    if (air == null) return false;
+    final current = now ?? DateTime.now();
+    final today = DateTime(current.year, current.month, current.day);
+    final airDay = DateTime(air.year, air.month, air.day);
+    return airDay.isAfter(today);
+  }
+
   static String formatCode(int season, int episode) =>
       'S${season.toString().padLeft(2, '0')}E${episode.toString().padLeft(2, '0')}';
 
