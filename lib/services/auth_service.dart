@@ -1,5 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:google_sign_in/google_sign_in.dart';
 
 class AuthService {
@@ -26,6 +27,22 @@ class AuthService {
       throw StateError('Firebase nie jest zainicjalizowany.');
     }
 
+    if (kIsWeb) {
+      try {
+        final provider = GoogleAuthProvider();
+        provider.setCustomParameters({'prompt': 'select_account'});
+        final userCred =
+            await FirebaseAuth.instance.signInWithPopup(provider);
+        return userCred.user;
+      } on FirebaseAuthException catch (e) {
+        if (e.code == 'popup-closed-by-user' ||
+            e.code == 'cancelled-popup-request') {
+          return null;
+        }
+        rethrow;
+      }
+    }
+
     await _ensureGoogleInitialized();
 
     try {
@@ -35,7 +52,8 @@ class AuthService {
         throw StateError('Nie udało się uzyskać tokenu ID od Google.');
       }
       final credential = GoogleAuthProvider.credential(idToken: idToken);
-      final userCred = await FirebaseAuth.instance.signInWithCredential(credential);
+      final userCred =
+          await FirebaseAuth.instance.signInWithCredential(credential);
       return userCred.user;
     } on GoogleSignInException catch (e) {
       if (e.code == GoogleSignInExceptionCode.canceled) {
@@ -46,7 +64,7 @@ class AuthService {
   }
 
   Future<void> signOut() async {
-    if (_googleInitialized) {
+    if (!kIsWeb && _googleInitialized) {
       try {
         await GoogleSignIn.instance.signOut();
       } catch (_) {}
