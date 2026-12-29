@@ -2,6 +2,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'firebase_options.dart';
+import 'models/series.dart';
 import 'screens/calendar_screen.dart';
 import 'screens/install_shortcut_screen.dart';
 import 'screens/my_list_screen.dart';
@@ -198,8 +199,21 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  final ValueNotifier<MediaType> _searchMediaTypeNotifier =
+      ValueNotifier<MediaType>(MediaType.tv);
   int _currentIndex = 0;
   bool _signingIn = false;
+
+  @override
+  void dispose() {
+    _searchMediaTypeNotifier.dispose();
+    super.dispose();
+  }
+
+  void _openSearchFor(MediaType mediaType) {
+    _searchMediaTypeNotifier.value = mediaType;
+    setState(() => _currentIndex = 1);
+  }
 
   Future<void> _handleSignIn() async {
     setState(() => _signingIn = true);
@@ -392,13 +406,15 @@ class _HomeShellState extends State<HomeShell> {
                       storage: widget.storage,
                       commentsService: widget.commentsService,
                       themeSettings: widget.themeSettings,
-                      onGoToSearch: () => setState(() => _currentIndex = 1),
+                      onGoToSearch: () => _openSearchFor(MediaType.tv),
+                      onGoToSearchWithType: _openSearchFor,
                     ),
                     SearchScreen(
                       tmdb: widget.tmdb,
                       storage: widget.storage,
                       commentsService: widget.commentsService,
                       themeSettings: widget.themeSettings,
+                      mediaTypeNotifier: _searchMediaTypeNotifier,
                     ),
                     CalendarScreen(
                       tmdb: widget.tmdb,

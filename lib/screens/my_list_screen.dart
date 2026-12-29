@@ -15,6 +15,7 @@ class MyListScreen extends StatefulWidget {
   final EpisodeCommentsService? commentsService;
   final ThemeSettings? themeSettings;
   final VoidCallback onGoToSearch;
+  final void Function(MediaType mediaType)? onGoToSearchWithType;
 
   const MyListScreen({
     super.key,
@@ -23,6 +24,7 @@ class MyListScreen extends StatefulWidget {
     this.commentsService,
     this.themeSettings,
     required this.onGoToSearch,
+    this.onGoToSearchWithType,
   });
 
   @override
@@ -32,6 +34,8 @@ class MyListScreen extends StatefulWidget {
 class _MyListScreenState extends State<MyListScreen> {
   static const String _filtersExpandedPrefKey = 'my_list_filters_expanded_v1';
   static const String _sortOptionPrefKey = 'my_list_sort_option_v1';
+  static const String _activeTabPrefKey = 'my_list_active_tab_v1';
+  static const String _gridViewPrefKey = 'my_list_grid_view_v1';
 
   static const List<SeriesStatus> _statusOrder = [
     SeriesStatus.watching,
@@ -49,12 +53,14 @@ class _MyListScreenState extends State<MyListScreen> {
   final Set<MovieStatus> _collapsedMovieSections = {};
 
   String _searchQuery = '';
-  MediaType? _selectedMediaType;
+  MediaType _activeTab = MediaType.tv;
   SeriesStatus? _selectedStatus;
+  MovieStatus? _selectedMovieStatus;
   int? _selectedProviderId;
   MyListSortOption _sortOption = MyListSortOption.alphabetical;
   bool _filtersExpanded = true;
   bool _groupByPlatform = false;
+  bool _isGridView = false;
   bool _isRefreshingAll = false;
 
   @override
@@ -74,13 +80,45 @@ class _MyListScreenState extends State<MyListScreen> {
       final prefs = await SharedPreferences.getInstance();
       final expanded = prefs.getBool(_filtersExpandedPrefKey);
       final sortKey = prefs.getString(_sortOptionPrefKey);
+      final tabKey = prefs.getString(_activeTabPrefKey);
+      final grid = prefs.getBool(_gridViewPrefKey);
       if (!mounted) return;
       setState(() {
         if (expanded != null) _filtersExpanded = expanded;
         if (sortKey != null) {
           _sortOption = MyListSortOption.fromStorageKey(sortKey);
         }
+        if (tabKey == 'movie') {
+          _activeTab = MediaType.movie;
+        } else if (tabKey == 'tv') {
+          _activeTab = MediaType.tv;
+        }
+        if (grid != null) _isGridView = grid;
       });
+    } catch (_) {}
+  }
+
+  Future<void> _setActiveTab(MediaType tab) async {
+    if (_activeTab == tab) return;
+    setState(() {
+      _activeTab = tab;
+      _selectedProviderId = null;
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _activeTabPrefKey,
+        tab == MediaType.movie ? 'movie' : 'tv',
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _toggleGridView() async {
+    final next = !_isGridView;
+    setState(() => _isGridView = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_gridViewPrefKey, next);
     } catch (_) {}
   }
 
@@ -102,12 +140,51 @@ class _MyListScreenState extends State<MyListScreen> {
     } catch (_) {}
   }
 
+  void _goToSearchForTab(MediaType type) {
+    final handler = widget.onGoToSearchWithType;
+    if (handler != null) {
+      handler(type);
+    } else {
+      widget.onGoToSearch();
+    }
+  }
+
+  Future<void> _toggleMovieWatched(WatchedMovie movie) async {
+    final prevStatus = movie.status;
+    final nextStatus = movie.isWatched
+        ? MovieStatus.planToWatch
+        : MovieStatus.watched;
+    await widget.storage.setMovieStatus(movie.movieId, nextStatus);
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 4),
+        content: Text(
+          nextStatus == MovieStatus.watched
+              ? 'Oznaczono „${movie.title}” jako obejrzany'
+              : 'Przeniesiono „${movie.title}” do: Do obejrzenia',
+        ),
+        action: SnackBarAction(
+          label: 'Cofnij',
+          onPressed: () {
+            widget.storage.setMovieStatus(movie.movieId, prevStatus);
+          },
+        ),
+      ),
+    );
+  }
+
   int get _activeFilterCount {
     var count = 0;
-    if (_selectedMediaType != null) count++;
-    if (_selectedStatus != null) count++;
+    if (_activeTab == MediaType.tv) {
+      if (_selectedStatus != null) count++;
+      if (_groupByPlatform) count++;
+    } else {
+      if (_selectedMovieStatus != null) count++;
+    }
     if (_selectedProviderId != null) count++;
-    if (_groupByPlatform) count++;
     if (_sortOption != MyListSortOption.alphabetical) count++;
     return count;
   }
@@ -224,8 +301,8 @@ class _MyListScreenState extends State<MyListScreen> {
     setState(() {
       _searchController.clear();
       _searchQuery = '';
-      _selectedMediaType = null;
       _selectedStatus = null;
+      _selectedMovieStatus = null;
       _selectedProviderId = null;
       _groupByPlatform = false;
     });
@@ -426,8 +503,18 @@ class _MyListScreenState extends State<MyListScreen> {
           return _buildEmptyListState(context);
         }
 
+        final isSeriesTab = _activeTab == MediaType.tv;
+        final tabRawCount = isSeriesTab ? items.length : movies.length;
         final statusCounts = _countByStatus(items);
-        final availableProviders = _collectAvailableProviders(items, movies);
+        final movieStatusCounts = <MovieStatus, int>{
+          MovieStatus.planToWatch:
+              movies.where((m) => m.status == MovieStatus.planToWatch).length,
+          MovieStatus.watched:
+              movies.where((m) => m.status == MovieStatus.watched).length,
+        };
+        final availableProviders = isSeriesTab
+            ? _collectAvailableProviders(items, const [])
+            : _collectAvailableProviders(const [], movies);
         final providerMap = {
           for (final p in availableProviders) p.providerId: p,
         };
@@ -446,7 +533,7 @@ class _MyListScreenState extends State<MyListScreen> {
 
         final queryLower = _searchQuery.trim().toLowerCase();
 
-        final filteredSeries = _selectedMediaType == MediaType.movie
+        final filteredSeries = !isSeriesTab
             ? <WatchedSeries>[]
             : items.where((item) {
                 if (queryLower.isNotEmpty &&
@@ -466,24 +553,16 @@ class _MyListScreenState extends State<MyListScreen> {
                 return true;
               }).toList();
 
-        final filteredMovies = _selectedMediaType == MediaType.tv
+        final filteredMovies = isSeriesTab
             ? <WatchedMovie>[]
             : movies.where((movie) {
                 if (queryLower.isNotEmpty &&
                     !movie.title.toLowerCase().contains(queryLower)) {
                   return false;
                 }
-                if (_selectedStatus != null) {
-                  if (_selectedStatus == SeriesStatus.planToWatch &&
-                      movie.status != MovieStatus.planToWatch) {
-                    return false;
-                  } else if (_selectedStatus == SeriesStatus.completed &&
-                      movie.status != MovieStatus.watched) {
-                    return false;
-                  } else if (_selectedStatus != SeriesStatus.planToWatch &&
-                      _selectedStatus != SeriesStatus.completed) {
-                    return false;
-                  }
+                if (_selectedMovieStatus != null &&
+                    movie.status != _selectedMovieStatus) {
+                  return false;
                 }
                 if (effectiveProviderId != null) {
                   final hasMatch = movie.watchProvidersPl
@@ -498,66 +577,117 @@ class _MyListScreenState extends State<MyListScreen> {
         _sortMovies(filteredMovies);
 
         final hasAnyResults =
-            filteredSeries.isNotEmpty || filteredMovies.isNotEmpty;
+            isSeriesTab ? filteredSeries.isNotEmpty : filteredMovies.isNotEmpty;
 
         return Column(
           children: [
-            _buildLocalSearchBar(context),
-            _buildHeaderToolbar(context, totalCount: totalCount),
-            if (_filtersExpanded) ...[
-              _buildFilterControlsRow(
-                context,
-                hasMovies: movies.isNotEmpty,
-              ),
-              if (_selectedMediaType != MediaType.movie && items.isNotEmpty)
-                _buildStatusFilterBar(
-                  context,
-                  totalCount: items.length,
-                  counts: statusCounts,
-                ),
-              if (availableProviders.isNotEmpty)
-                _buildPlatformFilterBar(
-                  context,
-                  providers: availableProviders,
-                  selectedProviderId: effectiveProviderId,
-                ),
-            ],
-            const SizedBox(height: 4),
-            const Divider(height: 1),
-            Expanded(
-              child: RefreshIndicator(
-                onRefresh: _refreshMetadata,
-                child: !hasAnyResults
-                    ? _buildFilteredEmptyState(context)
-                    : _groupByPlatform && filteredSeries.isNotEmpty
-                        ? _buildGroupedList(
-                            context,
-                            filteredSeries,
-                            effectiveProviderId: effectiveProviderId,
-                            providerMap: providerMap,
-                          )
-                        : _buildFlatList(
-                            context,
-                            filteredSeries,
-                            filteredMovies,
-                          ),
-              ),
+            _buildMediaTabSwitcher(
+              context,
+              seriesCount: items.length,
+              moviesCount: movies.length,
             ),
+            if (tabRawCount == 0)
+              Expanded(
+                child: _buildTabEmptyState(context, isSeriesTab: isSeriesTab),
+              )
+            else ...[
+              _buildLocalSearchBar(context, isSeriesTab: isSeriesTab),
+              _buildHeaderToolbar(context, totalCount: tabRawCount),
+              if (_filtersExpanded) ...[
+                _buildFilterControlsRow(
+                  context,
+                  isSeriesTab: isSeriesTab,
+                ),
+                if (isSeriesTab)
+                  _buildStatusFilterBar(
+                    context,
+                    totalCount: items.length,
+                    counts: statusCounts,
+                  )
+                else
+                  _buildMovieStatusFilterBar(
+                    context,
+                    totalCount: movies.length,
+                    counts: movieStatusCounts,
+                  ),
+                if (availableProviders.isNotEmpty)
+                  _buildPlatformFilterBar(
+                    context,
+                    providers: availableProviders,
+                    selectedProviderId: effectiveProviderId,
+                  ),
+              ],
+              const SizedBox(height: 4),
+              const Divider(height: 1),
+              Expanded(
+                child: RefreshIndicator(
+                  onRefresh: _refreshMetadata,
+                  child: !hasAnyResults
+                      ? _buildFilteredEmptyState(context)
+                      : isSeriesTab && _groupByPlatform && !_isGridView
+                          ? _buildGroupedList(
+                              context,
+                              filteredSeries,
+                              effectiveProviderId: effectiveProviderId,
+                              providerMap: providerMap,
+                            )
+                          : _buildFlatList(
+                              context,
+                              filteredSeries,
+                              filteredMovies,
+                            ),
+                ),
+              ),
+            ],
           ],
         );
       },
     );
   }
 
-  Widget _buildLocalSearchBar(BuildContext context) {
+  Widget _buildMediaTabSwitcher(
+    BuildContext context, {
+    required int seriesCount,
+    required int moviesCount,
+  }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+      child: SizedBox(
+        width: double.infinity,
+        child: SegmentedButton<MediaType>(
+          segments: [
+            ButtonSegment<MediaType>(
+              value: MediaType.tv,
+              icon: const Icon(Icons.tv, size: 18),
+              label: Text('Seriale ($seriesCount)'),
+            ),
+            ButtonSegment<MediaType>(
+              value: MediaType.movie,
+              icon: const Icon(Icons.movie_outlined, size: 18),
+              label: Text('Filmy ($moviesCount)'),
+            ),
+          ],
+          selected: {_activeTab},
+          onSelectionChanged: (selection) => _setActiveTab(selection.first),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLocalSearchBar(
+    BuildContext context, {
+    required bool isSeriesTab,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
       child: TextField(
         controller: _searchController,
         onChanged: (value) => setState(() => _searchQuery = value),
         decoration: InputDecoration(
           isDense: true,
-          hintText: 'Szukaj na Mojej liście...',
+          hintText: isSeriesTab
+              ? 'Szukaj wśród moich seriali...'
+              : 'Szukaj wśród moich filmów...',
           prefixIcon: const Icon(Icons.search, size: 20),
           suffixIcon: _searchQuery.isNotEmpty
               ? IconButton(
@@ -576,6 +706,47 @@ class _MyListScreenState extends State<MyListScreen> {
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTabEmptyState(
+    BuildContext context, {
+    required bool isSeriesTab,
+  }) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isSeriesTab ? Icons.live_tv : Icons.movie_outlined,
+              size: 60,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              isSeriesTab ? 'Brak seriali na liście' : 'Brak filmów na liście',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              isSeriesTab
+                  ? 'Wyszukaj serial w zakładce Odkrywaj i dodaj go do swojej listy.'
+                  : 'Wyszukaj film w zakładce Odkrywaj, aby dodać go do obejrzenia lub ocenić.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: () => _goToSearchForTab(
+                isSeriesTab ? MediaType.tv : MediaType.movie,
+              ),
+              icon: const Icon(Icons.search),
+              label: Text(isSeriesTab ? 'Szukaj seriali' : 'Szukaj filmów'),
+            ),
+          ],
         ),
       ),
     );
@@ -601,7 +772,7 @@ class _MyListScreenState extends State<MyListScreen> {
             ),
             const SizedBox(height: 20),
             FilledButton.icon(
-              onPressed: widget.onGoToSearch,
+              onPressed: () => _goToSearchForTab(MediaType.tv),
               icon: const Icon(Icons.search),
               label: const Text('Szukaj seriali'),
             ),
@@ -648,7 +819,14 @@ class _MyListScreenState extends State<MyListScreen> {
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 2),
+          IconButton(
+            tooltip: _isGridView ? 'Widok listy' : 'Widok siatki plakatów',
+            onPressed: _toggleGridView,
+            icon: Icon(
+              _isGridView ? Icons.view_list_rounded : Icons.grid_view_rounded,
+            ),
+          ),
           IconButton(
             tooltip: 'Odśwież metadane z TMDB',
             onPressed: _isRefreshingAll ? null : _refreshMetadata,
@@ -667,7 +845,7 @@ class _MyListScreenState extends State<MyListScreen> {
 
   Widget _buildFilterControlsRow(
     BuildContext context, {
-    required bool hasMovies,
+    required bool isSeriesTab,
   }) {
     return SizedBox(
       height: 44,
@@ -704,42 +882,66 @@ class _MyListScreenState extends State<MyListScreen> {
                 visualDensity: VisualDensity.compact,
               ),
             ),
-            const SizedBox(width: 8),
-            FilterChip(
-              label: const Text('Grupuj wg platformy'),
-              avatar: Icon(
-                _groupByPlatform ? Icons.layers : Icons.layers_outlined,
-                size: 16,
+            if (isSeriesTab) ...[
+              const SizedBox(width: 8),
+              FilterChip(
+                label: const Text('Grupuj wg platformy'),
+                avatar: Icon(
+                  _groupByPlatform ? Icons.layers : Icons.layers_outlined,
+                  size: 16,
+                ),
+                selected: _groupByPlatform,
+                visualDensity: VisualDensity.compact,
+                onSelected: (value) {
+                  setState(() => _groupByPlatform = value);
+                },
               ),
-              selected: _groupByPlatform,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMovieStatusFilterBar(
+    BuildContext context, {
+    required int totalCount,
+    required Map<MovieStatus, int> counts,
+  }) {
+    return SizedBox(
+      height: 44,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          children: [
+            ChoiceChip(
+              label: Text('Wszystkie ($totalCount)'),
+              selected: _selectedMovieStatus == null,
               visualDensity: VisualDensity.compact,
-              onSelected: (value) {
-                setState(() => _groupByPlatform = value);
+              onSelected: (_) {
+                setState(() => _selectedMovieStatus = null);
               },
             ),
-            if (hasMovies) ...[
+            for (final status in const [
+              MovieStatus.planToWatch,
+              MovieStatus.watched,
+            ]) ...[
               const SizedBox(width: 8),
               ChoiceChip(
-                label: const Text('Wszystkie typy'),
-                selected: _selectedMediaType == null,
+                label: Text('${status.labelPl} (${counts[status] ?? 0})'),
+                selected: _selectedMovieStatus == status,
                 visualDensity: VisualDensity.compact,
-                onSelected: (_) => setState(() => _selectedMediaType = null),
-              ),
-              const SizedBox(width: 6),
-              ChoiceChip(
-                label: const Text('Seriale'),
-                selected: _selectedMediaType == MediaType.tv,
-                visualDensity: VisualDensity.compact,
-                onSelected: (_) =>
-                    setState(() => _selectedMediaType = MediaType.tv),
-              ),
-              const SizedBox(width: 6),
-              ChoiceChip(
-                label: const Text('Filmy'),
-                selected: _selectedMediaType == MediaType.movie,
-                visualDensity: VisualDensity.compact,
-                onSelected: (_) =>
-                    setState(() => _selectedMediaType = MediaType.movie),
+                selectedColor: (status == MovieStatus.watched
+                        ? Colors.greenAccent.shade400
+                        : Colors.deepPurpleAccent.shade100)
+                    .withValues(alpha: 0.24),
+                onSelected: (_) {
+                  setState(() {
+                    _selectedMovieStatus =
+                        _selectedMovieStatus == status ? null : status;
+                  });
+                },
               ),
             ],
           ],
@@ -964,13 +1166,34 @@ class _MyListScreenState extends State<MyListScreen> {
       );
 
       if (!isCollapsed) {
-        for (final item in sectionItems) {
+        if (_isGridView) {
           entries.add(
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
-              child: _buildSeriesCard(context, item),
+              child: GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 165,
+                  childAspectRatio: 0.56,
+                  crossAxisSpacing: 10,
+                  mainAxisSpacing: 10,
+                ),
+                itemCount: sectionItems.length,
+                itemBuilder: (context, idx) =>
+                    _buildSeriesGridCard(context, sectionItems[idx]),
+              ),
             ),
           );
+        } else {
+          for (final item in sectionItems) {
+            entries.add(
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _buildSeriesCard(context, item),
+              ),
+            );
+          }
         }
       }
       sectionIndex++;
@@ -991,8 +1214,8 @@ class _MyListScreenState extends State<MyListScreen> {
             ? Colors.greenAccent.shade400
             : Colors.deepPurpleAccent.shade100;
         final heading = mStatus == MovieStatus.watched
-            ? 'Filmy — Obejrzane'
-            : 'Filmy — Do obejrzenia';
+            ? 'Obejrzane'
+            : 'Do obejrzenia';
 
         entries.add(
           Padding(
@@ -1065,13 +1288,34 @@ class _MyListScreenState extends State<MyListScreen> {
         );
 
         if (!isCollapsed) {
-          for (final movie in sectionMovies) {
+          if (_isGridView) {
             entries.add(
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
-                child: _buildMovieCard(context, movie),
+                child: GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 165,
+                    childAspectRatio: 0.56,
+                    crossAxisSpacing: 10,
+                    mainAxisSpacing: 10,
+                  ),
+                  itemCount: sectionMovies.length,
+                  itemBuilder: (context, idx) =>
+                      _buildMovieGridCard(context, sectionMovies[idx]),
+                ),
               ),
             );
+          } else {
+            for (final movie in sectionMovies) {
+              entries.add(
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _buildMovieCard(context, movie),
+                ),
+              );
+            }
           }
         }
         sectionIndex++;
@@ -1082,6 +1326,314 @@ class _MyListScreenState extends State<MyListScreen> {
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       children: entries,
+    );
+  }
+
+  Widget _buildSeriesGridCard(BuildContext context, WatchedSeries item) {
+    final theme = Theme.of(context);
+    final status = item.effectiveStatus;
+    final statusColor = _statusColor(status);
+    final isBusy = _busyIds.contains(item.seriesId);
+    final nextLabel = item.nextUnwatchedLabel;
+
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => SeriesDetailScreen(
+                seriesId: item.seriesId,
+                initialTitle: item.title,
+                tmdb: widget.tmdb,
+                storage: widget.storage,
+                commentsService: widget.commentsService,
+                themeSettings: widget.themeSettings,
+              ),
+            ),
+          );
+        },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  AppCachedImage(
+                    imageUrl: item.posterUrl,
+                    width: double.infinity,
+                    height: double.infinity,
+                    fallbackIcon: Icons.tv,
+                  ),
+                  if (item.userRating != null)
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.star,
+                              size: 12,
+                              color: Colors.amber,
+                            ),
+                            const SizedBox(width: 2),
+                            Text(
+                              '${item.userRating}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.amber,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (!item.isCompleted)
+                    Positioned(
+                      right: 6,
+                      bottom: 6,
+                      child: Material(
+                        color: theme.colorScheme.primaryContainer,
+                        shape: const StadiumBorder(),
+                        elevation: 2,
+                        child: InkWell(
+                          customBorder: const StadiumBorder(),
+                          onTap: isBusy ? null : () => _incrementEpisode(item),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            child: isBusy
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : Text(
+                                    '+1',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color:
+                                          theme.colorScheme.onPrimaryContainer,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: statusColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          nextLabel != null
+                              ? '$nextLabel • ${item.watchedKeys.length}/${item.totalEpisodes}'
+                              : '${item.watchedKeys.length}/${item.totalEpisodes}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMovieGridCard(BuildContext context, WatchedMovie movie) {
+    final theme = Theme.of(context);
+    final statusColor = movie.isWatched
+        ? Colors.greenAccent.shade400
+        : Colors.deepPurpleAccent.shade100;
+
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => MovieDetailScreen(
+                movieId: movie.movieId,
+                initialTitle: movie.title,
+                tmdb: widget.tmdb,
+                storage: widget.storage,
+                themeSettings: widget.themeSettings,
+              ),
+            ),
+          );
+        },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  AppCachedImage(
+                    imageUrl: movie.posterUrl,
+                    width: double.infinity,
+                    height: double.infinity,
+                    fallbackIcon: Icons.movie_outlined,
+                  ),
+                  if (movie.userRating != null)
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.star,
+                              size: 12,
+                              color: Colors.amber,
+                            ),
+                            const SizedBox(width: 2),
+                            Text(
+                              '${movie.userRating}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.amber,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  Positioned(
+                    right: 6,
+                    bottom: 6,
+                    child: Material(
+                      color: movie.isWatched
+                          ? Colors.green.shade700
+                          : theme.colorScheme.primaryContainer,
+                      shape: const CircleBorder(),
+                      elevation: 2,
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: () => _toggleMovieWatched(movie),
+                        child: Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: Icon(
+                            movie.isWatched
+                                ? Icons.check_circle
+                                : Icons.check,
+                            size: 16,
+                            color: movie.isWatched
+                                ? Colors.white
+                                : theme.colorScheme.onPrimaryContainer,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    movie.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: statusColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          movie.runtime != null && movie.runtime! > 0
+                              ? formatWatchDuration(movie.runtime!)
+                              : movie.status.labelPl,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1142,12 +1694,7 @@ class _MyListScreenState extends State<MyListScreen> {
                           iconSize: 20,
                           onSelected: (value) async {
                             if (value == 'toggle') {
-                              await widget.storage.setMovieStatus(
-                                movie.movieId,
-                                movie.isWatched
-                                    ? MovieStatus.planToWatch
-                                    : MovieStatus.watched,
-                              );
+                              await _toggleMovieWatched(movie);
                             } else if (value == 'remove') {
                               await widget.storage
                                   .removeMovieFromList(movie.movieId);
@@ -1229,10 +1776,42 @@ class _MyListScreenState extends State<MyListScreen> {
                           ),
                       ],
                     ),
-                    if (providers.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      _buildProviderBadges(providers),
-                    ],
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        if (providers.isNotEmpty)
+                          Expanded(child: _buildProviderBadges(providers))
+                        else
+                          const Spacer(),
+                        if (!movie.isWatched)
+                          FilledButton.tonalIcon(
+                            onPressed: () => _toggleMovieWatched(movie),
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                            ),
+                            icon: const Icon(Icons.check, size: 16),
+                            label: const Text('Obejrzany'),
+                          )
+                        else
+                          TextButton.icon(
+                            onPressed: () => _toggleMovieWatched(movie),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              foregroundColor: Colors.greenAccent.shade400,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                            ),
+                            icon: const Icon(Icons.check_circle, size: 16),
+                            label: const Text('Obejrzany'),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),

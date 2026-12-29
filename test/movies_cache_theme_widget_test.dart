@@ -298,60 +298,82 @@ void main() {
   });
 
   group('MyListScreen search, sorting, collapsible filters & movies', () {
-    testWidgets('supports local search, collapsing filters, and movie sections',
-        (tester) async {
-      final storage = WatchStorage();
-      await storage.load();
-      await storage.addToList(
-        const TvSeries(
-          id: 10,
-          title: 'Breaking Bad',
-          overview: '',
-        ),
-      );
-      await storage.addMovieToList(
-        const Movie(
-          id: 200,
-          title: 'Interstellar',
-          overview: '',
-          runtime: 169,
-        ),
-        status: MovieStatus.planToWatch,
-      );
+    testWidgets(
+      'supports 2-tab Seriale/Filmy split, Grid view, quick movie watched + Undo, and local search',
+      (tester) async {
+        final storage = WatchStorage();
+        await storage.load();
+        await storage.addToList(
+          const TvSeries(
+            id: 10,
+            title: 'Breaking Bad',
+            overview: '',
+          ),
+        );
+        await storage.addMovieToList(
+          const Movie(
+            id: 200,
+            title: 'Interstellar',
+            overview: '',
+            runtime: 169,
+          ),
+          status: MovieStatus.planToWatch,
+        );
 
-      final tmdb = TmdbService(apiKeyOverride: '');
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: MyListScreen(
-              tmdb: tmdb,
-              storage: storage,
-              onGoToSearch: () {},
+        final tmdb = TmdbService(apiKeyOverride: '');
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MyListScreen(
+                tmdb: tmdb,
+                storage: storage,
+                onGoToSearch: () {},
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.text('Breaking Bad'), findsOneWidget);
-      expect(find.text('Interstellar'), findsOneWidget);
-      expect(find.text('Filmy — Do obejrzenia'), findsOneWidget);
+        // Starts on Seriale tab showing only Breaking Bad
+        expect(find.text('Seriale (1)'), findsOneWidget);
+        expect(find.text('Filmy (1)'), findsOneWidget);
+        expect(find.text('Breaking Bad'), findsOneWidget);
+        expect(find.text('Interstellar'), findsNothing);
 
-      // Collapse filters panel
-      expect(find.text('Grupuj wg platformy'), findsOneWidget);
-      await tester.tap(find.text('Filtry'));
-      await tester.pumpAndSettle();
-      expect(find.text('Grupuj wg platformy'), findsNothing);
+        // Collapse filters panel
+        expect(find.text('Grupuj wg platformy'), findsOneWidget);
+        await tester.tap(find.text('Filtry'));
+        await tester.pumpAndSettle();
+        expect(find.text('Grupuj wg platformy'), findsNothing);
 
-      // Local search filters by title
-      await tester.enterText(
-        find.byType(TextField),
-        'Inter',
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Interstellar'), findsOneWidget);
-      expect(find.text('Breaking Bad'), findsNothing);
-    });
+        // Switch to Filmy tab
+        await tester.tap(find.text('Filmy (1)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Interstellar'), findsOneWidget);
+        expect(find.text('Breaking Bad'), findsNothing);
+
+        // Quick mark movie as watched + Undo via SnackBar
+        await tester.tap(find.text('Obejrzany'));
+        await tester.pumpAndSettle();
+        expect(storage.getMovie(200)?.isWatched, isTrue);
+        expect(find.text('Cofnij'), findsOneWidget);
+
+        await tester.tap(find.text('Cofnij'));
+        await tester.pumpAndSettle();
+        expect(storage.getMovie(200)?.isWatched, isFalse);
+
+        // Toggle Grid view and verify GridView renders movie poster card
+        await tester.tap(find.byTooltip('Widok siatki plakatów'));
+        await tester.pumpAndSettle();
+        expect(find.byType(GridView), findsOneWidget);
+        expect(find.text('Interstellar'), findsOneWidget);
+
+        // Local search filters by title
+        await tester.enterText(find.byType(TextField), 'Inter');
+        await tester.pumpAndSettle();
+        expect(find.text('Interstellar'), findsOneWidget);
+      },
+    );
   });
 
   group('SearchScreen Seriale / Filmy toggle', () {

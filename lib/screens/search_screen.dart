@@ -39,6 +39,7 @@ class SearchScreen extends StatefulWidget {
   final EpisodeCommentsService? commentsService;
   final ThemeSettings? themeSettings;
   final Duration debounceDuration;
+  final ValueNotifier<MediaType>? mediaTypeNotifier;
 
   const SearchScreen({
     super.key,
@@ -47,6 +48,7 @@ class SearchScreen extends StatefulWidget {
     this.commentsService,
     this.themeSettings,
     this.debounceDuration = const Duration(milliseconds: 1000),
+    this.mediaTypeNotifier,
   });
 
   @override
@@ -76,13 +78,29 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.mediaTypeNotifier != null) {
+      _mediaType = widget.mediaTypeNotifier!.value;
+      widget.mediaTypeNotifier!.addListener(_onExternalMediaTypeChanged);
+    }
     _controller.addListener(_onControllerChanged);
+    _loadGenres();
+    _loadResults();
+  }
+
+  void _onExternalMediaTypeChanged() {
+    final target = widget.mediaTypeNotifier?.value;
+    if (target == null || target == _mediaType || !mounted) return;
+    setState(() {
+      _mediaType = target;
+      _selectedGenreId = null;
+    });
     _loadGenres();
     _loadResults();
   }
 
   @override
   void dispose() {
+    widget.mediaTypeNotifier?.removeListener(_onExternalMediaTypeChanged);
     _debounceTimer?.cancel();
     _controller.removeListener(_onControllerChanged);
     _controller.dispose();

@@ -389,16 +389,19 @@ void main() {
     expect(find.widgetWithText(ChoiceChip, 'Porzucone (1)'), findsOneWidget);
 
     // Open menu again for Breaking Bad (now in Porzucone section below Do obejrzenia)
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
     final breakingBadCard = find.ancestor(
       of: find.text('Breaking Bad'),
       matching: find.byType(Card),
     );
-    await tester.tap(
-      find.descendant(
-        of: breakingBadCard,
-        matching: find.byIcon(Icons.more_vert),
-      ),
+    final breakingBadMenu = find.descendant(
+      of: breakingBadCard,
+      matching: find.byIcon(Icons.more_vert),
     );
+    await tester.ensureVisible(breakingBadMenu);
+    await tester.pumpAndSettle();
+    await tester.tap(breakingBadMenu);
     await tester.pumpAndSettle();
 
     expect(find.text('Automatyczny'), findsOneWidget);
@@ -409,7 +412,10 @@ void main() {
     expect(storage.getSeries(1)?.effectiveStatus, SeriesStatus.watching);
 
     // Remove series via overflow menu
-    await tester.tap(find.byIcon(Icons.more_vert).first);
+    final firstMenu = find.byIcon(Icons.more_vert).first;
+    await tester.ensureVisible(firstMenu);
+    await tester.pumpAndSettle();
+    await tester.tap(firstMenu);
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Usuń z listy'));
