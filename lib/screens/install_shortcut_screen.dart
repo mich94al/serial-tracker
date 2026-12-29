@@ -56,7 +56,7 @@ class _InstallShortcutScreenState extends State<InstallShortcutScreen> {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
-                'Skrót Serial Tracker został dodany na ekran główny!',
+                'Skrót ŚledźSerial został dodany na ekran główny!',
               ),
             ),
           );
@@ -143,7 +143,7 @@ class _InstallShortcutScreenState extends State<InstallShortcutScreen> {
                   number: '3',
                   icon: Icons.check_circle_outline,
                   title: 'Potwierdź przyciskiem „Dodaj”',
-                  subtitle: 'Ikona Serial Tracker pojawi się na pulpicie iPhone’a.',
+                  subtitle: 'Ikona ŚledźSerial pojawi się na pulpicie iPhone’a.',
                 ),
                 const SizedBox(height: 20),
                 SizedBox(

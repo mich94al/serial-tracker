@@ -1,6 +1,6 @@
 {
-    "name": "Serial Tracker",
-    "short_name": "Serial Tracker",
+    "name": "ŚledźSerial",
+    "short_name": "ŚledźSerial",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#121212",

@@ -14,6 +14,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.text('ŚledźSerial'), findsOneWidget);
       expect(find.text('Zaloguj się przez Google'), findsOneWidget);
       expect(find.text('Korzystam w trybie offline'), findsOneWidget);
 
@@ -32,6 +33,8 @@ void main() {
         isNotNull,
       );
 
+      await tester.ensureVisible(offlineButtonFinder);
+      await tester.pumpAndSettle();
       await tester.tap(offlineButtonFinder);
       await tester.pumpAndSettle();
 

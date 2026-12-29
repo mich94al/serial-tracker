@@ -159,7 +159,7 @@ class _SerialTrackerAppState extends State<SerialTrackerApp> {
         }
 
         return MaterialApp(
-          title: 'Serial Tracker',
+          title: 'ŚledźSerial',
           debugShowCheckedModeBanner: false,
           themeMode: _themeSettings.themeMode,
           theme: _themeSettings.buildLightTheme(),
@@ -261,6 +261,22 @@ class _HomeShellState extends State<HomeShell> {
         final user = widget.storage.currentUser;
         return Scaffold(
           appBar: AppBar(
+            leadingWidth: 48,
+            leading: Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: Center(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.asset(
+                    'assets/icon/sledzserial.png',
+                    width: 34,
+                    height: 34,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+              ),
+            ),
+            titleSpacing: 10,
             title: Text(titles[_currentIndex]),
             actions: [
               if (widget.themeSettings != null)
