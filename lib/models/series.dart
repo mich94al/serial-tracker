@@ -773,6 +773,29 @@ class WatchedSeries {
     return Episode.formatCode(next.season, next.episode);
   }
 
+  /// Sprawdza na podstawie `nextEpisodeToAir`, czy dany odcinek `(season, episode)`
+  /// nie został jeszcze wyemitowany.
+  bool isEpisodeUnairedByNextAir(int season, int episode, {DateTime? now}) {
+    final nextAir = nextEpisodeToAir;
+    if (nextAir == null) return false;
+    final airDate = nextAir.parsedAirDate;
+    if (airDate != null) {
+      final current = now ?? DateTime.now();
+      final today = DateTime(current.year, current.month, current.day);
+      final airDay = DateTime(airDate.year, airDate.month, airDate.day);
+      if (!airDay.isAfter(today)) return false;
+    }
+    return season > nextAir.seasonNumber ||
+        (season == nextAir.seasonNumber && episode >= nextAir.episodeNumber);
+  }
+
+  /// Zwraca `true`, jeśli najbliższy nieobejrzany odcinek nie został jeszcze wyemitowany.
+  bool isNextUnwatchedUnaired({DateTime? now}) {
+    final next = nextUnwatched;
+    if (next == null) return false;
+    return isEpisodeUnairedByNextAir(next.season, next.episode, now: now);
+  }
+
   WatchedSeries copyWith({
     String? title,
     String? posterPath,

@@ -98,7 +98,11 @@ class HomeWidgetService {
     final today = DateTime(current.year, current.month, current.day);
 
     final watching = series
-        .where((s) => s.effectiveStatus == SeriesStatus.watching)
+        .where(
+          (s) =>
+              s.effectiveStatus == SeriesStatus.watching &&
+              !s.isNextUnwatchedUnaired(now: current),
+        )
         .toList()
       ..sort((a, b) {
         final aUpdated = a.parsedUpdatedAt;

@@ -214,7 +214,16 @@ class _MyListScreenState extends State<MyListScreen> {
           ),
         );
       } else {
-        _showSnackBar('Wszystkie odcinki ${item.title} są już obejrzane!');
+        if (item.isNextUnwatchedUnaired() || !item.isCompleted) {
+          final label = item.nextUnwatchedLabel;
+          _showSnackBar(
+            label != null
+                ? 'Odcinek $label (${item.title}) jeszcze nie wyszedł!'
+                : 'Następny odcinek ${item.title} jeszcze nie wyszedł!',
+          );
+        } else {
+          _showSnackBar('Wszystkie odcinki ${item.title} są już obejrzane!');
+        }
       }
     } catch (e) {
       if (!mounted) return;
@@ -1401,7 +1410,7 @@ class _MyListScreenState extends State<MyListScreen> {
                         ),
                       ),
                     ),
-                  if (!item.isCompleted)
+                  if (!item.isCompleted && !item.isNextUnwatchedUnaired())
                     Positioned(
                       right: 6,
                       bottom: 6,
@@ -2176,6 +2185,18 @@ class _MyListScreenState extends State<MyListScreen> {
           Icons.check_circle,
           color: Colors.greenAccent,
           size: 24,
+        ),
+      );
+    }
+    if (item.isNextUnwatchedUnaired()) {
+      return Tooltip(
+        message: nextLabel != null
+            ? 'Odcinek $nextLabel jeszcze nie wyszedł'
+            : 'Następny odcinek jeszcze nie wyszedł',
+        child: Icon(
+          Icons.schedule,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+          size: 22,
         ),
       );
     }

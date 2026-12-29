@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:serial_tracker/models/series.dart';
 import 'package:serial_tracker/screens/search_screen.dart';
 import 'package:serial_tracker/screens/series_detail_screen.dart';
+import 'package:serial_tracker/services/home_widget_service.dart';
+import 'package:serial_tracker/services/tmdb_cache.dart';
 import 'package:serial_tracker/services/tmdb_service.dart';
 import 'package:serial_tracker/services/watch_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -247,6 +249,70 @@ void main() {
 
       expect(find.text('Popularne'), findsOneWidget);
       expect(find.text('Netflix'), findsOneWidget);
+    });
+  });
+
+  group('Consistency: +1, HomeWidget, and TmdbCache quota safety', () {
+    test(
+      'markNextEpisodeWatchedWithKey and HomeWidgetService block unaired next episode',
+      () async {
+        final storage = WatchStorage();
+        await storage.load();
+
+        const series = TvSeries(
+          id: 88,
+          title: 'Ongoing Hit',
+          overview: '',
+          seasons: [
+            SeasonSummary(seasonNumber: 1, name: 'Sezon 1', episodeCount: 2),
+          ],
+          nextEpisodeToAir: NextEpisodeInfo(
+            seasonNumber: 1,
+            episodeNumber: 2,
+            name: 'Future Ep 2',
+            airDate: '2099-08-20',
+          ),
+        );
+        const ep1 = Episode(
+          seasonNumber: 1,
+          episodeNumber: 1,
+          name: 'Aired Ep 1',
+          airDate: '2025-01-01',
+        );
+
+        await storage.toggleEpisode(series, ep1);
+        final saved = storage.getSeries(88)!;
+        expect(saved.nextUnwatchedLabel, 'S01E02');
+        expect(saved.isNextUnwatchedUnaired(), isTrue);
+
+        // +1 / widget callback must refuse to mark S01E02
+        final result = await storage.markNextEpisodeWatchedWithKey(
+          88,
+          TmdbService(apiKeyOverride: ''),
+        );
+        expect(result, isNull);
+        expect(storage.getSeries(88)?.watchedKeys, {'1_1'});
+
+        // HomeWidgetService excludes caught-up series waiting for unaired episode
+        final payload = HomeWidgetService.buildPayload([saved]);
+        expect(payload.watchingItems, isEmpty);
+      },
+    );
+
+    test('TmdbCache.clearPersistentCache removes legacy cache keys only',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        '${TmdbCache.prefix}tv_1': '{"savedAt":1,"data":{"id":1}}',
+        '${TmdbCache.prefix}tv_2': '{"savedAt":2,"data":{"id":2}}',
+        'unrelated_user_pref': 'keep_me',
+      });
+
+      final removed = await TmdbCache.clearPersistentCache();
+      expect(removed, 2);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('unrelated_user_pref'), 'keep_me');
+      expect(prefs.getString('${TmdbCache.prefix}tv_1'), isNull);
     });
   });
 }

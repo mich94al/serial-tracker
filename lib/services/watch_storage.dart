@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../firebase_options.dart';
 import '../models/series.dart';
+import 'tmdb_cache.dart';
 import 'tmdb_service.dart';
 
 /// Przechowuje postęp oglądania seriali (`users/{uid}/watched/{seriesId}`)
@@ -374,16 +375,30 @@ class WatchStorage extends ChangeNotifier {
     }
   }
 
+  Future<void> _safeSetLocalString(String key, String value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      try {
+        await prefs.setString(key, value);
+      } catch (_) {
+        // W przypadku QuotaExceededError (np. zapełnione localStorage na Web/iOS)
+        // najpierw wyczyść ewentualny stary cache TMDB i spróbuj ponownie.
+        await TmdbCache.clearPersistentCache();
+        await prefs.setString(key, value);
+      }
+    } catch (e) {
+      debugPrint('Błąd zapisu lokalnego ($key): $e');
+    }
+  }
+
   Future<void> _saveLocal() async {
-    final prefs = await SharedPreferences.getInstance();
     final encoded = jsonEncode(_items.values.map((e) => e.toJson()).toList());
-    await prefs.setString(_storageKey, encoded);
+    await _safeSetLocalString(_storageKey, encoded);
   }
 
   Future<void> _saveLocalMovies() async {
-    final prefs = await SharedPreferences.getInstance();
     final encoded = jsonEncode(_movies.values.map((e) => e.toJson()).toList());
-    await prefs.setString(_moviesStorageKey, encoded);
+    await _safeSetLocalString(_moviesStorageKey, encoded);
   }
 
   Future<void> _syncSeries(int seriesId) async {
@@ -787,7 +802,24 @@ class WatchStorage extends ChangeNotifier {
     final beforeCount = keys.length;
 
     final toAdd = computeKeysUpToEpisode(series, targetSeason, targetEpisode);
-    keys.addAll(toAdd);
+    final unairedKeys = <String>{
+      for (final ep in currentSeasonEpisodes)
+        if (ep.isUnaired()) ep.key,
+    };
+    for (final key in toAdd) {
+      if (unairedKeys.contains(key)) continue;
+      final parts = key.split('_');
+      if (parts.length == 2) {
+        final s = int.tryParse(parts[0]);
+        final e = int.tryParse(parts[1]);
+        if (s != null &&
+            e != null &&
+            (existing?.isEpisodeUnairedByNextAir(s, e) ?? false)) {
+          continue;
+        }
+      }
+      keys.add(key);
+    }
 
     final runtimes =
         Map<String, int>.from(existing?.episodeRuntimes ?? const {});
@@ -826,8 +858,9 @@ class WatchStorage extends ChangeNotifier {
 
   Future<({String code, String key})?> markNextEpisodeWatchedWithKey(
     int seriesId,
-    TmdbService tmdb,
-  ) async {
+    TmdbService tmdb, {
+    DateTime? now,
+  }) async {
     var item = _items[seriesId];
     if (item == null) return null;
 
@@ -854,6 +887,26 @@ class WatchStorage extends ChangeNotifier {
     if (next == null) {
       await _syncSeries(seriesId);
       return null;
+    }
+
+    // 1. Szybka blokada na podstawie metadanych nextEpisodeToAir.
+    if (item.isEpisodeUnairedByNextAir(next.season, next.episode, now: now)) {
+      return null;
+    }
+
+    // 2. Dodatkowa weryfikacja daty emisji odcinka w TMDB (jeśli dostępny klucz).
+    if (tmdb.hasApiKey) {
+      try {
+        final seasonEpisodes =
+            await tmdb.getSeasonEpisodes(seriesId, next.season);
+        for (final ep in seasonEpisodes) {
+          if (ep.episodeNumber == next.episode && ep.isUnaired(now: now)) {
+            return null;
+          }
+        }
+      } catch (_) {
+        // Offline fallback — polegamy na sprawdzeniu nextEpisodeToAir powyżej.
+      }
     }
 
     final key = '${next.season}_${next.episode}';
