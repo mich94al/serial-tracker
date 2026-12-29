@@ -146,9 +146,12 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
       if (details.seasons.isNotEmpty) {
         final hasPrevious = previousSeason != null &&
             details.seasons.any((s) => s.seasonNumber == previousSeason);
-        nextSeason = hasPrevious
-            ? previousSeason
-            : details.seasons.first.seasonNumber;
+        if (hasPrevious) {
+          nextSeason = previousSeason;
+        } else {
+          final watched = widget.storage.getSeries(widget.seriesId);
+          nextSeason = _resolveInitialSeason(details, watched);
+        }
       }
 
       setState(() {
@@ -182,6 +185,33 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
         });
       }
     }
+  }
+
+  /// Wybiera domyślny sezon przy wejściu w serial:
+  /// jeśli użytkownik obejrzał już choć 1 odcinek, wskazuje sezon
+  /// z następnym nieobejrzanym odcinkiem (a gdy wszystkie są obejrzane — ostatni sezon).
+  int _resolveInitialSeason(TvSeries details, WatchedSeries? watched) {
+    final seasons = details.seasons;
+    if (watched == null || watched.watchedKeys.isEmpty) {
+      return seasons.first.seasonNumber;
+    }
+
+    final next = watched.nextUnwatched;
+    if (next != null && seasons.any((s) => s.seasonNumber == next.season)) {
+      return next.season;
+    }
+
+    for (final s in seasons) {
+      final count = s.episodeCount;
+      if (count <= 0) continue;
+      for (var ep = 1; ep <= count; ep++) {
+        if (!watched.watchedKeys.contains('${s.seasonNumber}_$ep')) {
+          return s.seasonNumber;
+        }
+      }
+    }
+
+    return seasons.last.seasonNumber;
   }
 
   Future<void> _loadEpisodes(int seasonNumber) async {

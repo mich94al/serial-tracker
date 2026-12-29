@@ -185,12 +185,14 @@ void main() {
         expect(find.text('1/1'), findsOneWidget);
         expect(find.text('1/2'), findsOneWidget);
 
-        // Switch to Season 2 and verify unaired episode has disabled checkbox
-        final season2Chip = find.text('Sezon 2');
-        await tester.ensureVisible(season2Chip);
-        await tester.pumpAndSettle();
-        await tester.tap(season2Chip);
-        await tester.pumpAndSettle();
+        // Season 2 should already be auto-selected (next unwatched episode is S02E02)
+        final season2ChoiceChip = tester.widget<ChoiceChip>(
+          find.ancestor(
+            of: find.text('Sezon 2'),
+            matching: find.byType(ChoiceChip),
+          ),
+        );
+        expect(season2ChoiceChip.selected, isTrue);
 
         await tester.scrollUntilVisible(
           find.text('Nie wyemitowano'),
